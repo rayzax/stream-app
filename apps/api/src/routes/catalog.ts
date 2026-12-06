@@ -1,12 +1,17 @@
-import type { FastifyInstance } from 'fastify';
-import type { CatalogCache } from '../services/catalogCache.js';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { ProviderRegistry } from '../services/providerRegistry.js';
 
-export async function catalogRoutes(fastify: FastifyInstance, cache: CatalogCache): Promise<void> {
-  fastify.get('/api/sports', async () => {
+export async function catalogRoutes(fastify: FastifyInstance, registry: ProviderRegistry): Promise<void> {
+  // Every catalog read is scoped to the requesting user's effective provider.
+  const cacheOf = (req: FastifyRequest) => registry.cacheFor(req.user!.providerId);
+
+  fastify.get('/api/sports', async (req) => {
+    const cache = cacheOf(req);
     return { leagues: cache.sportsNow(), lastRefreshed: cache.lastRefreshedAt };
   });
 
-  fastify.get('/api/tv', async () => {
+  fastify.get('/api/tv', async (req) => {
+    const cache = cacheOf(req);
     const categories = cache.categoriesTv().map((c) => ({
       categoryId: c.category_id,
       categoryName: c.category_name,
@@ -15,11 +20,13 @@ export async function catalogRoutes(fastify: FastifyInstance, cache: CatalogCach
     return { categories };
   });
 
-  fastify.get('/api/tv/guide', async () => {
+  fastify.get('/api/tv/guide', async (req) => {
+    const cache = cacheOf(req);
     return { channels: cache.channelsForGuide() };
   });
 
-  fastify.get('/api/series', async () => {
+  fastify.get('/api/series', async (req) => {
+    const cache = cacheOf(req);
     const categories = cache.categoriesSeries().map((c) => ({
       categoryId: c.category_id,
       categoryName: c.category_name,
@@ -30,7 +37,8 @@ export async function catalogRoutes(fastify: FastifyInstance, cache: CatalogCach
 
   fastify.get<{ Params: { id: string } }>('/api/series/:id', async (req, reply) => {
     const seriesId = Number(req.params.id);
-    if (!Number.isFinite(seriesId)) return reply.status(400).send({ error: 'invalid_id' });
+    if (!Number.isSafeInteger(seriesId) || seriesId <= 0) return reply.status(400).send({ error: 'invalid_id' });
+    const cache = cacheOf(req);
     try {
       return await cache.seriesDetails(seriesId);
     } catch {
@@ -39,7 +47,8 @@ export async function catalogRoutes(fastify: FastifyInstance, cache: CatalogCach
   });
 
   fastify.get<{ Querystring: { q?: string } }>('/api/search', async (req) => {
-    const results = cache.search(req.query.q ?? '');
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200) : '';
+    const results = cacheOf(req).search(q);
     return {
       live: results.filter((r) => r.type === 'live'),
       series: results.filter((r) => r.type === 'series'),

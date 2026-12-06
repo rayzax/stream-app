@@ -57,9 +57,10 @@ export function parseXmltv(xml: string): EpgProgramme[] {
  * Node's event loop long enough to stall unrelated requests (e.g. login)
  * while 12k+ channels' worth of "now/next" got recomputed synchronously.
  */
-export function buildEpgIndex(programmes: EpgProgramme[]): Map<string, EpgProgramme[]> {
+export function buildEpgIndex(programmes: EpgProgramme[], keepChannelIds?: Set<string>): Map<string, EpgProgramme[]> {
   const byChannel = new Map<string, EpgProgramme[]>();
   for (const p of programmes) {
+    if (keepChannelIds && !keepChannelIds.has(p.channelId)) continue;
     const list = byChannel.get(p.channelId);
     if (list) list.push(p);
     else byChannel.set(p.channelId, [p]);

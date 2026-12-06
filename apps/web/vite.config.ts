@@ -22,8 +22,8 @@ export default defineConfig({
         orientation: 'any',
         scope: '/',
         start_url: '/',
-        background_color: '#0B0D10',
-        theme_color: '#0B0D10',
+        background_color: '#0A0D16',
+        theme_color: '#0A0D16',
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -44,7 +44,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://localhost:8080',
-      '/stream': 'http://localhost:8080',
+      '/stream/': 'http://localhost:8080', // trailing slash: don't proxy the SPA's own /stream page,
     },
   },
 })

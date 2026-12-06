@@ -19,10 +19,8 @@ test.describe('Stream app', () => {
 
   test('live sports grouping: shows league sections with live games or an empty state', async ({ page }) => {
     await login(page);
-    const leagueHeadings = page.locator('.league-heading');
-    await expect(leagueHeadings.first()).toBeVisible();
-    const count = await leagueHeadings.count();
-    expect(count).toBeGreaterThan(0);
+    // Leagues with nothing live collapse into one ".quiet-line"; the rest are sections with cards.
+    await expect(page.locator('.league-heading, .empty-state').first()).toBeVisible();
     // Every league section resolves to either game cards or the empty-state line.
     const sections = page.locator('.league-section');
     const sectionCount = await sections.count();
@@ -37,10 +35,10 @@ test.describe('Stream app', () => {
   test('TV tab loads channels and plays one', async ({ page }) => {
     await login(page);
     await page.goto('/tv');
-    await expect(page.locator('.tile').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.chan-row').first()).toBeVisible({ timeout: 15_000 });
     await page.screenshot({ path: 'test-results/screenshots/tv.png', fullPage: true });
 
-    await page.locator('.tile').first().click();
+    await page.locator('.chan-row').first().click();
     await expect(page).toHaveURL(/\/player\/live\//);
     await page.locator('.play-overlay').click();
     await expect(page.locator('video')).toBeVisible();

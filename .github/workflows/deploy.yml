@@ -61,7 +61,8 @@ jobs:
             -var="github_repo=${{ github.repository }}" \
             -var="app_image=${{ env.IMAGE }}" \
             -var="stream_mode=${{ vars.STREAM_MODE || 'cloudrun' }}" \
-            -var="homelab_proxy_url=${{ vars.HOMELAB_PROXY_URL || '' }}"
+            -var="homelab_proxy_url=${{ vars.HOMELAB_PROXY_URL || '' }}" \
+            -var="default_provider_id=${{ vars.DEFAULT_PROVIDER_ID || 'elite' }}"
 
       - name: Show deployment outputs
         working-directory: terraform

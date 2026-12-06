@@ -9,6 +9,7 @@ const BASE_URL = process.env.BASE_URL ?? 'http://localhost:8080';
 
 export default defineConfig({
   testDir: './tests/e2e',
+  testIgnore: '**/*.mock.spec.ts', // mock UI specs run via playwright.mock.config.ts
   timeout: 30_000,
   fullyParallel: false,
   retries: 0,

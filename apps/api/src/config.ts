@@ -1,3 +1,13 @@
+import { parseProvidersFromEnv, pickDefaultProviderId, resolveUserAgent, type ProviderConfig } from '@stream/proxy';
+
+/** A configured provider with its category-filter overrides compiled. Holds credentials: never log or serialize. */
+export interface ProviderSettings extends Omit<ProviderConfig, 'liveIncludePatterns' | 'seriesExcludePatterns'> {
+  /** undefined = use the global US_FILTER_PATTERNS defaults. */
+  liveIncludePatterns?: RegExp[];
+  /** undefined = use the global SERIES_EXCLUDE_PATTERNS defaults; [] = no filtering. */
+  seriesExcludePatterns?: RegExp[];
+}
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -59,7 +69,10 @@ export interface AppConfig {
   port: number;
   host: string;
   nodeEnv: string;
-  xtream: { server: string; username: string; password: string };
+  providers: ProviderSettings[];
+  defaultProviderId: string;
+  /** User-Agent for all upstream provider requests. */
+  userAgent: string;
   sessionSigningKey: string;
   streamTokenHmacKey: string;
   cacheBucket: string;
@@ -72,6 +85,17 @@ export interface AppConfig {
   sportsRefreshMs: number;
 }
 
+export function loadProviders(env: Record<string, string | undefined>): { providers: ProviderSettings[]; defaultProviderId: string } {
+  // Parser errors are value-free by construction (no server/user/password).
+  const parsed = parseProvidersFromEnv(env);
+  const providers: ProviderSettings[] = parsed.map((p) => ({
+    ...p,
+    liveIncludePatterns: p.liveIncludePatterns?.map((r) => new RegExp(r, 'i')),
+    seriesExcludePatterns: p.seriesExcludePatterns?.map((r) => new RegExp(r, 'i')),
+  }));
+  return { providers, defaultProviderId: pickDefaultProviderId(parsed, env.DEFAULT_PROVIDER_ID?.trim() || undefined) };
+}
+
 export function loadConfig(): AppConfig {
   const streamMode = (process.env.STREAM_MODE ?? 'cloudrun') as 'cloudrun' | 'homelab';
   if (streamMode !== 'cloudrun' && streamMode !== 'homelab') {
@@ -82,11 +106,8 @@ export function loadConfig(): AppConfig {
     port: parseInt(process.env.PORT ?? '8080', 10),
     host: process.env.HOST ?? '0.0.0.0',
     nodeEnv: process.env.NODE_ENV ?? 'production',
-    xtream: {
-      server: requireEnv('XTREAM_SERVER'),
-      username: requireEnv('XTREAM_USERNAME'),
-      password: requireEnv('XTREAM_PASSWORD'),
-    },
+    ...loadProviders(process.env),
+    userAgent: resolveUserAgent(process.env),
     sessionSigningKey: requireEnv('SESSION_SIGNING_KEY'),
     streamTokenHmacKey: requireEnv('STREAM_TOKEN_HMAC_KEY'),
     cacheBucket: process.env.CACHE_BUCKET ?? '',

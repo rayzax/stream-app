@@ -1,3 +1,5 @@
+import { DEFAULT_USER_AGENT } from '@stream/proxy';
+
 export interface XtreamCategory {
   category_id: string;
   category_name: string;
@@ -47,10 +49,16 @@ export interface XtreamClientOptions {
   server: string;
   username: string;
   password: string;
+  /** Sent on every upstream request. */
+  userAgent?: string;
 }
 
 export class XtreamClient {
   constructor(private opts: XtreamClientOptions) {}
+
+  private headers(): Record<string, string> {
+    return { 'user-agent': this.opts.userAgent ?? DEFAULT_USER_AGENT };
+  }
 
   private apiUrl(action: string, extraParams: Record<string, string> = {}): string {
     const base = this.opts.server.replace(/\/+$/, '');
@@ -69,7 +77,7 @@ export class XtreamClient {
     // silently discarded the entire catalog refresh. See also: refreshFull
     // uses Promise.allSettled, not Promise.all, so one slow endpoint can no
     // longer take the others down with it.
-    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(60_000), headers: this.headers() });
     if (!res.ok) {
       throw new Error(`Xtream API error ${res.status} for ${new URL(url).searchParams.get('action')}`);
     }
@@ -99,7 +107,7 @@ export class XtreamClient {
   async getXmltv(): Promise<string> {
     const base = this.opts.server.replace(/\/+$/, '');
     const params = new URLSearchParams({ username: this.opts.username, password: this.opts.password });
-    const res = await fetch(`${base}/xmltv.php?${params.toString()}`, { signal: AbortSignal.timeout(90_000) });
+    const res = await fetch(`${base}/xmltv.php?${params.toString()}`, { signal: AbortSignal.timeout(90_000), headers: this.headers() });
     if (!res.ok) throw new Error(`xmltv.php error ${res.status}`);
     return res.text();
   }

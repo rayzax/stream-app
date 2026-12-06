@@ -2,6 +2,9 @@
 // this same proxy logic mounted inside apps/api instead (see apps/api/src/index.ts).
 import Fastify from 'fastify';
 import { streamProxyPlugin } from './proxy.js';
+import { ConnectionTracker } from './connectionTracker.js';
+import { parseProvidersFromEnv } from './providers.js';
+import { resolveUserAgent } from './xtreamUpstream.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -12,17 +15,36 @@ function requireEnv(name: string): string {
   return value;
 }
 
-const fastify = Fastify({ logger: true });
+let providers;
+try {
+  providers = parseProvidersFromEnv(process.env);
+} catch (err) {
+  // Messages from the parser never contain credential values.
+  console.error((err as Error).message);
+  process.exit(1);
+}
+
+const fastify = Fastify({
+  logger: {
+    // Stream tokens are bearer credentials carried in the query string
+    // (/stream/live?token=...) — never write query strings to the logs.
+    serializers: {
+      req(req) {
+        return { method: req.method, url: (req.url ?? '').split('?')[0], remoteAddress: req.ip };
+      },
+    },
+  },
+});
 
 fastify.get('/healthz', async () => ({ status: 'ok' }));
 
+// Connection limits are per-process: this tracker knows nothing about
+// streams served by Cloud Run (see homelab/README.md).
 await fastify.register(streamProxyPlugin, {
-  xtream: {
-    server: requireEnv('XTREAM_SERVER'),
-    username: requireEnv('XTREAM_USERNAME'),
-    password: requireEnv('XTREAM_PASSWORD'),
-  },
+  providers,
   hmacKey: requireEnv('STREAM_TOKEN_HMAC_KEY'),
+  tracker: new ConnectionTracker(),
+  userAgent: resolveUserAgent(process.env),
 });
 
 const port = Number(process.env.PORT ?? 8181);

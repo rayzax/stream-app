@@ -9,6 +9,8 @@ export interface UserRecord {
   role: Role;
   disabled: boolean;
   createdAt: string;
+  /** The user's chosen provider (may no longer be configured; resolve before use). */
+  providerId?: string;
 }
 
 interface UserDoc {
@@ -17,12 +19,13 @@ interface UserDoc {
   role: Role;
   disabled: boolean;
   createdAt: string;
+  providerId?: string;
 }
 
 const COLLECTION = 'users';
 
 function toRecord(id: string, doc: UserDoc): UserRecord {
-  return { id, username: doc.username, role: doc.role, disabled: doc.disabled, createdAt: doc.createdAt };
+  return { id, username: doc.username, role: doc.role, disabled: doc.disabled, createdAt: doc.createdAt, providerId: doc.providerId };
 }
 
 export class UserStore {
@@ -61,6 +64,10 @@ export class UserStore {
 
   async setRole(id: string, role: Role): Promise<void> {
     await this.db.collection(COLLECTION).doc(id).update({ role });
+  }
+
+  async setProvider(id: string, providerId: string): Promise<void> {
+    await this.db.collection(COLLECTION).doc(id).update({ providerId });
   }
 
   async setDisabled(id: string, disabled: boolean): Promise<void> {

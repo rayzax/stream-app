@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import { streamProxyPlugin } from '@stream/proxy';
+import { streamProxyPlugin, ConnectionTracker } from '@stream/proxy';
 import { loadConfig } from './config.js';
 import { requireSession, requireAdmin } from './lib/authGuard.js';
 import { authRoutes } from './routes/auth.js';
@@ -11,14 +11,24 @@ import { catalogRoutes } from './routes/catalog.js';
 import { streamRoutes } from './routes/stream.js';
 import { adminRoutes } from './routes/admin.js';
 import { watchHistoryRoutes } from './routes/watchHistory.js';
-import { XtreamClient } from './services/xtreamClient.js';
-import { CatalogCache } from './services/catalogCache.js';
+import { providerRoutes } from './routes/providers.js';
+import { ProviderRegistry } from './services/providerRegistry.js';
 import { UserStore } from './services/users.js';
 import { GameMappingStore } from './services/gameMappings.js';
 import { WatchHistoryStore } from './services/watchHistory.js';
 
 const config = loadConfig();
-const fastify = Fastify({ logger: true });
+const fastify = Fastify({
+  logger: {
+    // Stream tokens are bearer credentials carried in the query string
+    // (/stream/live?token=...) — never write query strings to the logs.
+    serializers: {
+      req(req) {
+        return { method: req.method, url: (req.url ?? '').split('?')[0], remoteAddress: req.ip };
+      },
+    },
+  },
+});
 
 await fastify.register(cors, {
   origin: config.nodeEnv === 'production' ? false : true,
@@ -31,32 +41,38 @@ fastify.get('/healthz', async () => ({ status: 'ok' }));
 const users = new UserStore();
 const mappings = new GameMappingStore();
 const watchHistory = new WatchHistoryStore();
+// One tracker shared by the token-issuing API and the in-process proxy so both see the same counts.
+const tracker = new ConnectionTracker();
+const registry = new ProviderRegistry(config, mappings);
 
 // --- Auth (public: /api/login, /api/logout) ---------------------------------
 await authRoutes(fastify, config, users);
 
 // --- Session-gated API routes -----------------------------------------------
-const xtream = new XtreamClient(config.xtream);
-const catalog = new CatalogCache(config, xtream);
-
 await fastify.register(async (instance) => {
-  instance.addHook('preHandler', requireSession(config.sessionSigningKey, users));
+  instance.addHook('preHandler', requireSession(config.sessionSigningKey, users, (requested) => registry.resolveId(requested)));
   instance.get('/api/session', async (req) => ({ ok: true, user: req.user }));
-  await catalogRoutes(instance, catalog);
-  await streamRoutes(instance, config);
+  await catalogRoutes(instance, registry);
+  await providerRoutes(instance, config, users, tracker);
+  await streamRoutes(instance, config, tracker);
   await watchHistoryRoutes(instance, watchHistory);
 
   // Admin-only sub-group — same session requirement plus a role check.
   await instance.register(async (admin) => {
     admin.addHook('preHandler', requireAdmin);
-    await adminRoutes(admin, users, mappings, catalog);
+    await adminRoutes(admin, users, mappings, registry);
   });
 });
 
 // --- Stream proxy (public route, but gated by its own short-lived token) ---
 // Mounted here for STREAM_MODE=cloudrun; in STREAM_MODE=homelab the player
 // is issued a homelab URL instead and this still serves as the fallback.
-await fastify.register(streamProxyPlugin, { xtream: config.xtream, hmacKey: config.streamTokenHmacKey });
+await fastify.register(streamProxyPlugin, {
+  providers: config.providers,
+  hmacKey: config.streamTokenHmacKey,
+  tracker,
+  userAgent: config.userAgent,
+});
 
 // --- Static frontend (built React app) + SPA fallback -----------------------
 const webDist = join(import.meta.dirname, '..', '..', 'web', 'dist');
@@ -82,11 +98,8 @@ try {
   process.exit(1);
 }
 
-async function bootstrapCatalog() {
-  await catalog.refreshFull();
-  if (!catalog.lastRefreshedAt) await catalog.loadFromGcs();
-  await catalog.refreshSportsOnly();
-}
-bootstrapCatalog().catch((err) => fastify.log.error(err));
-setInterval(() => catalog.refreshFull().catch((err) => fastify.log.error(err)), config.catalogRefreshMs);
-setInterval(() => catalog.refreshSportsOnly().catch((err) => fastify.log.error(err)), config.sportsRefreshMs);
+// Providers refresh strictly one after another (never concurrently) to cap peak memory.
+const logErr = (err: unknown) => fastify.log.error({ msg: (err as Error)?.message }, 'catalog refresh failed');
+registry.bootstrap(logErr).catch(logErr);
+setInterval(() => registry.refreshAllFull(logErr).catch(logErr), config.catalogRefreshMs);
+setInterval(() => registry.refreshSportsOnly().catch(logErr), config.sportsRefreshMs);

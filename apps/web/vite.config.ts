@@ -44,7 +44,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://localhost:8080',
-      '/stream': 'http://localhost:8080',
+      '/stream/': 'http://localhost:8080', // trailing slash: don't proxy the SPA's own /stream page,
     },
   },
 })

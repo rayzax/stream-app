@@ -31,13 +31,27 @@ test('same session switching streams replaces its connection and is not double c
   assert.equal(t.activeCount('p1'), 1);
 });
 
-test('same stream re-requested does not abort the existing one', () => {
+test('same stream re-requested aborts the old connection (no untracked upstream)', () => {
+  // Regression: previously the old lease was overwritten but left open, so
+  // after the new one released, activeCount hit 0 while the first upstream
+  // connection was still live — letting other users exceed the cap.
   const t = new ConnectionTracker();
   const first = t.acquire('p1', 's1', 'series:9', 1)!;
   const again = t.acquire('p1', 's1', 'series:9', 1)!;
-  assert.equal(first.signal.aborted, false);
-  assert.ok(again);
+  assert.equal(first.signal.aborted, true);
+  assert.equal(again.signal.aborted, false);
   assert.equal(t.activeCount('p1'), 1);
+  again.release();
+  assert.equal(t.activeCount('p1'), 0);
+  first.release(); // stale lease release must not affect counts
+  assert.equal(t.activeCount('p1'), 0);
+});
+
+test('release aborts the upstream signal (client gone before fetch resolved)', () => {
+  const t = new ConnectionTracker();
+  const l = t.acquire('p1', 's1', 'live:1', 1)!;
+  l.release();
+  assert.equal(l.signal.aborted, true);
 });
 
 test('session moving to another provider frees the old provider', () => {

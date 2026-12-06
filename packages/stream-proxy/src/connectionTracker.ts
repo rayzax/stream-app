@@ -1,7 +1,7 @@
 // Account-wide (per provider) active-connection accounting. In-memory and
 // per-process: reliable only while a single process serves all traffic
 // (Cloud Run max instances = 1). Each app session holds at most ONE
-// connection; starting another stream replaces (and aborts) its previous one.
+// connection; any new request replaces (and aborts) its previous one.
 
 export interface Lease {
   readonly signal: AbortSignal;
@@ -60,10 +60,12 @@ export class ConnectionTracker {
   /** Claims a slot, or returns null if the provider is at capacity. */
   acquire(providerId: string, sessionId: string, key: string, max: number): Lease | null {
     if (!this.canAdmit(providerId, sessionId, max)) return null;
+    // Any new request from this session supersedes its previous upstream
+    // connection — including a re-request of the SAME stream (seek/range
+    // request, second tab). The provider counts every open connection, so
+    // leaving the old one open while untracked would exceed the cap.
     const existing = this.bySession.get(sessionId);
-    // Same stream re-requested (e.g. range requests) is not aborted; a
-    // different stream replaces the old one.
-    if (existing && (existing.key !== key || existing.providerId !== providerId)) existing.controller.abort();
+    if (existing) existing.controller.abort();
     const controller = new AbortController();
     const entry: Entry = { providerId, key, controller, startedAt: this.now() };
     this.bySession.set(sessionId, entry);
@@ -74,6 +76,10 @@ export class ConnectionTracker {
         if (released) return;
         released = true;
         if (this.bySession.get(sessionId) === entry) this.bySession.delete(sessionId);
+        // Also tear down the upstream: if the client disconnected while the
+        // upstream fetch was still pending, the slot must not be freed while
+        // that connection stays open.
+        controller.abort();
       },
     };
   }

@@ -61,3 +61,14 @@ connection limits.
 
 ## Out of scope
 Frontend, Cloudflare/Cloud Run edge, Firestore IAM.
+
+## Review follow-ups (security review, 2026-12-06)
+
+- **Fixed:** the connection cap could be bypassed. A same-session re-request of the same stream used to overwrite its lease without aborting it, leaving an untracked live upstream connection. Now any new acquire aborts the session's previous connection (regression test in connectionTracker.test.ts).
+- **Fixed:** `release()` now aborts the upstream request, so a client that disconnects while the upstream fetch is pending can't leave a connection open after its slot is freed.
+- **Fixed:** Fastify's request logs strip query strings, so stream tokens (bearer credentials) are no longer logged by the app (api + homelab standalone).
+- **Accepted / residual:**
+  - Cloud Run's own request logs still record full URLs, tokens included. Log access is limited to project IAM.
+  - Tokens last 6h and are not rechecked against a user's disabled flag after they are issued.
+  - The tracker's "session" is the user id: one user gets one stream across all their devices.
+  - One user can occupy a provider whose cap is 1. Accepted for a private family app.

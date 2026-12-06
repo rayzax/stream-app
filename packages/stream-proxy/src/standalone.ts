@@ -24,7 +24,17 @@ try {
   process.exit(1);
 }
 
-const fastify = Fastify({ logger: true });
+const fastify = Fastify({
+  logger: {
+    // Stream tokens are bearer credentials carried in the query string
+    // (/stream/live?token=...) — never write query strings to the logs.
+    serializers: {
+      req(req) {
+        return { method: req.method, url: (req.url ?? '').split('?')[0], remoteAddress: req.ip };
+      },
+    },
+  },
+});
 
 fastify.get('/healthz', async () => ({ status: 'ok' }));
 

@@ -9,6 +9,7 @@ import TabBar from './TabBar';
 export default function AuthGate() {
   const [user, setUser] = useState<CurrentUser | null | 'checking'>('checking');
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
+  const [hlsAvailable, setHlsAvailable] = useState(false);
   const [selected, setSelected] = useState('');
   // Bumped on every provider switch; used as the Outlet key so every routed
   // page remounts and refetches (sports/tv/series/search/history all change
@@ -28,6 +29,7 @@ export default function AuthGate() {
     try {
       const res = await getProviders();
       setProviders(res.providers);
+      setHlsAvailable(res.hlsAvailable);
       if (res.selected) setSelected(res.selected);
     } catch {
       /* keep the previous list; the account sheet shows its own error state */
@@ -51,12 +53,13 @@ export default function AuthGate() {
   const providerState = useMemo<ProviderState>(
     () => ({
       providers,
+      hlsAvailable,
       selected,
       selectedName: providers?.find((p) => p.id === selected)?.name ?? '',
       refresh,
       switchTo,
     }),
-    [providers, selected, refresh, switchTo],
+    [providers, hlsAvailable, selected, refresh, switchTo],
   );
 
   if (user === 'checking') return <div className="loading">Loading…</div>;

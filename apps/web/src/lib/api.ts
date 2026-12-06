@@ -72,11 +72,11 @@ function parseProvider(v: unknown): ProviderInfo | null {
   };
 }
 
-export async function getProviders(): Promise<{ providers: ProviderInfo[]; selected: string }> {
+export async function getProviders(): Promise<{ providers: ProviderInfo[]; selected: string; hlsAvailable: boolean }> {
   const res = await request<unknown>('/api/providers');
   if (!isRecord(res) || !Array.isArray(res.providers)) throw new Error('bad_providers');
   const providers = res.providers.map(parseProvider).filter((p): p is ProviderInfo => p !== null);
-  return { providers, selected: typeof res.selected === 'string' ? res.selected : '' };
+  return { providers, selected: typeof res.selected === 'string' ? res.selected : '', hlsAvailable: res.hlsAvailable === true };
 }
 
 export async function setProvider(providerId: string): Promise<{ selected: string }> {
@@ -265,20 +265,33 @@ export class ProviderBusyError extends Error {
   }
 }
 
-export async function getStreamToken(streamId: number, type: 'live' | 'series', ext?: string) {
+/** Thrown by getStreamToken({format:'hls'}) when the server has no ffmpeg (HTTP 503 hls_unavailable). */
+export class HlsUnavailableError extends Error {
+  constructor() {
+    super('hls_unavailable');
+  }
+}
+
+/** Stream URLs may be relative (cloud) or absolute (homelab); an Apple TV needs absolute ones. */
+export function absoluteUrl(url: string): string {
+  return new URL(url, window.location.origin).toString();
+}
+
+export async function getStreamToken(streamId: number, type: 'live' | 'series', ext?: string, format?: 'hls') {
   try {
     const res = await request<unknown>('/api/stream-token', {
       method: 'POST',
-      body: JSON.stringify({ streamId, type, ext }),
+      body: JSON.stringify({ streamId, type, ext, ...(format ? { format } : {}) }),
     });
     if (!isRecord(res) || typeof res.url !== 'string') throw new Error('bad_token');
     return {
-      url: res.url,
+      url: absoluteUrl(res.url),
       via: res.via === 'homelab' ? ('homelab' as const) : ('cloud' as const),
       expiresInSeconds: typeof res.expiresInSeconds === 'number' ? res.expiresInSeconds : 0,
     };
   } catch (err) {
     const e = err as { status?: number; body?: unknown };
+    if (e.status === 503 && isRecord(e.body) && e.body.error === 'hls_unavailable') throw new HlsUnavailableError();
     if (e.status === 429) {
       const b = isRecord(e.body) ? e.body : {};
       throw new ProviderBusyError(

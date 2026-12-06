@@ -91,6 +91,7 @@ interface MockState {
   puts: string[];
   sportsHits: number;
   tokenHits: number;
+  tokenBodies: Array<Record<string, unknown>>;
 }
 
 const PROVIDERS = (selected: string) => ({
@@ -99,10 +100,11 @@ const PROVIDERS = (selected: string) => ({
     { id: 'elite', name: 'Elite', maxConnections: 4, activeConnections: 1, available: true },
   ],
   selected,
+  hlsAvailable: true,
 });
 
 async function mockApi(page: Page, opts: { selected?: string; admin?: boolean } = {}): Promise<MockState> {
-  const st: MockState = { selected: opts.selected ?? 'elite', puts: [], sportsHits: 0, tokenHits: 0 };
+  const st: MockState = { selected: opts.selected ?? 'elite', puts: [], sportsHits: 0, tokenHits: 0, tokenBodies: [] };
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
@@ -133,8 +135,11 @@ async function mockApi(page: Page, opts: { selected?: string; admin?: boolean } 
     }
     if (path === '/api/stream-token') {
       st.tokenHits++;
+      st.tokenBodies.push(req.postDataJSON() as Record<string, unknown>);
       if (st.selected === 'legacy') return json(route, { error: 'provider_busy', providerId: 'legacy', alternatives: ['elite'] }, 429);
-      return json(route, { url: '/mock/stream.ts', via: 'cloud', expiresInSeconds: 300 });
+      const body = req.postDataJSON() as { format?: string; type?: string };
+      const url = body.format === 'hls' ? '/mock/hls/live.m3u8?token=t' : body.type === 'series' ? '/mock/ep.mp4' : '/mock/stream.ts';
+      return json(route, { url, via: 'cloud', expiresInSeconds: 300 });
     }
     if (path === '/api/logout') return json(route, { ok: true });
     return json(route, { error: 'not_mocked' }, 404);
@@ -338,6 +343,108 @@ test.describe('mobile shell behaviour', () => {
     await page.getByRole('button', { name: 'Season 2' }).click();
     await expect(page.getByRole('button', { name: 'Season 2' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.episode-list .row')).toHaveCount(4);
+  });
+});
+
+test.describe('AirPlay', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  // Media requests hang (never answered) so the <video> neither errors nor plays.
+  async function hangMedia(page: Page) {
+    await page.route('**/mock/**', () => {});
+  }
+
+  // Stubs what Safari provides: native HLS, the availability event and the picker.
+  const SAFARI_STUBS = () => {
+    const w = window as unknown as Record<string, unknown>;
+    w.WebKitPlaybackTargetAvailabilityEvent = class {};
+    w.__pickerCalls = 0;
+    const proto = HTMLVideoElement.prototype as unknown as Record<string, unknown>;
+    const orig = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (t: string) {
+      return t === 'application/vnd.apple.mpegurl' ? 'maybe' : orig.call(this, t);
+    };
+    proto.webkitShowPlaybackTargetPicker = function () {
+      (window as unknown as { __pickerCalls: number }).__pickerCalls++;
+    };
+    HTMLMediaElement.prototype.play = () => Promise.resolve();
+  };
+
+  const NO_SAFARI = () => {
+    delete (window as unknown as Record<string, unknown>).WebKitPlaybackTargetAvailabilityEvent;
+    HTMLMediaElement.prototype.canPlayType = () => '';
+    HTMLMediaElement.prototype.play = () => Promise.resolve();
+  };
+
+  function fireAvailability(page: Page, availability: string) {
+    return page.evaluate((a) => {
+      const ev = new Event('webkitplaybacktargetavailabilitychanged');
+      Object.assign(ev, { availability: a });
+      document.querySelector('video')!.dispatchEvent(ev);
+    }, availability);
+  }
+
+  test('native HLS: token asked with format hls, AirPlay button shows when available and opens the picker', async ({ page }) => {
+    await page.addInitScript(SAFARI_STUBS);
+    await hangMedia(page);
+    const st = await mockApi(page);
+    await page.goto('/player/live/101');
+    await expect(page.locator('.player-status:has-text("Elite")')).toBeVisible();
+    expect(st.tokenBodies.at(-1)).toMatchObject({ streamId: 101, type: 'live', format: 'hls' });
+    await expect(page.locator('video')).toHaveAttribute('x-webkit-airplay', 'allow');
+    await expect(page.locator('video')).not.toHaveAttribute('disableremoteplayback');
+
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.src)).toMatch(/\/mock\/hls\/live\.m3u8\?token=t$/);
+    await expect(page.getByRole('button', { name: 'AirPlay' })).toHaveCount(0); // not available yet
+    await fireAvailability(page, 'available');
+    const btn = page.getByRole('button', { name: 'AirPlay' });
+    await expect(btn).toBeVisible();
+    const box = (await btn.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await btn.click();
+    expect(await page.evaluate(() => (window as unknown as { __pickerCalls: number }).__pickerCalls)).toBe(1);
+
+    // Casting: "Playing on TV" state.
+    await page.evaluate(() => {
+      const v = document.querySelector('video')!;
+      Object.defineProperty(v, 'webkitCurrentPlaybackTargetIsWireless', { value: true, configurable: true });
+      v.dispatchEvent(new Event('webkitcurrentplaybacktargetiswirelesschanged'));
+    });
+    await expect(page.getByText('Playing on TV')).toBeVisible();
+    await expect(btn).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(400);
+    await shot(page, 'player-airplay-390x844', false);
+
+    await fireAvailability(page, 'not-available');
+    await expect(page.getByRole('button', { name: 'AirPlay' })).toHaveCount(0);
+  });
+
+  test('without WebKit AirPlay / native HLS: no AirPlay button, plain stream token', async ({ page }) => {
+    await page.addInitScript(NO_SAFARI);
+    await hangMedia(page);
+    const st = await mockApi(page);
+    await page.goto('/player/live/101');
+    await expect(page.locator('.player-status:has-text("Elite")')).toBeVisible();
+    expect(st.tokenBodies.at(-1)).not.toHaveProperty('format');
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Fullscreen' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'AirPlay' })).toHaveCount(0);
+  });
+
+  test('series episode: MP4 src, no hls format, AirPlay button available', async ({ page }) => {
+    await page.addInitScript(SAFARI_STUBS);
+    await hangMedia(page);
+    const st = await mockApi(page);
+    await page.goto('/player/series/12?ext=mp4&name=Ep');
+    await expect(page.locator('.player-status:has-text("Elite")')).toBeVisible();
+    expect(st.tokenBodies.at(-1)).toMatchObject({ type: 'series' });
+    expect(st.tokenBodies.at(-1)).not.toHaveProperty('format');
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.src)).toMatch(/\/mock\/ep\.mp4$/);
+    await fireAvailability(page, 'available');
+    await expect(page.getByRole('button', { name: 'AirPlay' })).toBeVisible();
   });
 });
 

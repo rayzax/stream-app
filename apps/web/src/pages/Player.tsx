@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { LazyMotion, domAnimation, MotionConfig } from 'motion/react';
-import { getSports, getStreamToken, ProviderBusyError, recordWatch, type SportsEntry } from '../lib/api';
+import { getSports, getStreamToken, HlsUnavailableError, ProviderBusyError, recordWatch, type SportsEntry } from '../lib/api';
 import { useProviders } from '../lib/ProviderContext';
 import { toast } from 'sonner';
-import VideoPlayer from '../components/VideoPlayer';
+import VideoPlayer, { canPlayNativeHls } from '../components/VideoPlayer';
 import { BackIcon } from '../components/icons';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
 import { Button } from '../components/ui/button';
@@ -48,8 +48,13 @@ export default function Player() {
   const logo = searchParams.get('logo') ?? undefined;
   const seriesId = searchParams.get('seriesId');
 
-  const { providers, selected, selectedName, switchTo } = useProviders();
-  const [token, setToken] = useState<{ url: string; via: 'cloud' | 'homelab' } | null>(null);
+  const { providers, hlsAvailable, selected, selectedName, switchTo } = useProviders();
+  const [token, setToken] = useState<{ url: string; via: 'cloud' | 'homelab'; hls: boolean } | null>(null);
+  // Set when the server can't produce HLS (no ffmpeg / ffmpeg failed): fall back to mpegts.js.
+  const [noHls, setNoHls] = useState(false);
+  // iOS/macOS Safari plays HLS natively AND can AirPlay it; mpegts.js (MSE) can't be AirPlayed.
+  // `hlsAvailable` may still be loading here, so a 503 hls_unavailable from the token call is the fallback.
+  const wantHls = type === 'live' && !noHls && !(providers !== null && !hlsAvailable) && canPlayNativeHls();
   const [error, setError] = useState(false);
   // Provider at its stream limit (token 429, or the proxy 429ing mid-start).
   const [busy, setBusy] = useState<{ providerId: string; alternatives: string[] } | null>(null);
@@ -62,16 +67,22 @@ export default function Player() {
     setBusy(null);
     setError(false);
     setToken(null);
-    getStreamToken(streamId, type, ext)
-      .then((res) => setToken({ url: res.url, via: res.via }))
+    getStreamToken(streamId, type, ext, wantHls ? 'hls' : undefined)
+      .then((res) => setToken({ url: res.url, via: res.via, hls: wantHls }))
       .catch((err) => {
-        if (err instanceof ProviderBusyError) setBusy({ providerId: err.providerId || selected, alternatives: err.alternatives });
+        if (err instanceof HlsUnavailableError) setNoHls(true);
+        else if (err instanceof ProviderBusyError) setBusy({ providerId: err.providerId || selected, alternatives: err.alternatives });
         else setError(true);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamId, type, ext, attempt]);
+  }, [streamId, type, ext, attempt, noHls]);
 
   function onPlaybackError(status?: number) {
+    // The HLS routes answer 503 when ffmpeg is missing or died: retry with mpegts.js.
+    if (status === 503 && token?.hls) {
+      setNoHls(true);
+      return;
+    }
     setToken(null);
     if (status === 429) {
       setBusy({
@@ -179,7 +190,7 @@ export default function Player() {
                     </div>
                   </div>
                 ) : token ? (
-                  <VideoPlayer src={token.url} isLive={type === 'live'} via={token.via} providerName={selectedName} onPlaybackError={onPlaybackError} />
+                  <VideoPlayer src={token.url} isLive={type === 'live'} hls={token.hls} via={token.via} providerName={selectedName} onPlaybackError={onPlaybackError} />
                 ) : (
                   <div className="video-wrap" />
                 )}

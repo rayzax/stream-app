@@ -1250,6 +1250,32 @@ textarea {
   padding: 3px 10px;
 }
 
+/* Phones: provider/source is already in the status line under the video; keep the
+   control bar to one row so the AirPlay button doesn't push it into two. */
+@media (max-width: 520px) {
+  .player-controls .source-badge {
+    display: none;
+  }
+}
+
+/* AirPlay: persistent "Playing on TV" state over the video (gold accent, never white-on-gold). */
+.airplay-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(10, 13, 22, 0.78);
+  color: var(--accent);
+  font-family: 'Big Shoulders Display', 'Hanken Grotesk', sans-serif;
+  font-size: 18px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
 /* --- Login --------------------------------------------------------------- */
 
 .login-screen {

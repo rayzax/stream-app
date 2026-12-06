@@ -1,5 +1,9 @@
 const BASE = ''; // same-origin in production; Vite dev proxy handles /api in dev
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     credentials: 'include',
@@ -7,8 +11,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: `http_${res.status}` }));
-    throw Object.assign(new Error(err.error ?? `Request failed: ${res.status}`), { status: res.status });
+    const err: unknown = await res.json().catch(() => ({ error: `http_${res.status}` }));
+    const code = isRecord(err) && typeof err.error === 'string' ? err.error : `http_${res.status}`;
+    throw Object.assign(new Error(code), { status: res.status, body: err });
   }
   return res.json() as Promise<T>;
 }
@@ -17,6 +22,19 @@ export interface CurrentUser {
   id: string;
   username: string;
   role: 'admin' | 'user';
+  /** Currently selected streaming provider (absent on older backends). */
+  providerId?: string;
+}
+
+/** Defensively narrow a `user` payload — never trust the wire shape. */
+function parseUser(v: unknown): CurrentUser {
+  if (!isRecord(v) || typeof v.id !== 'string' || typeof v.username !== 'string') throw new Error('bad_session');
+  return {
+    id: v.id,
+    username: v.username,
+    role: v.role === 'admin' ? 'admin' : 'user',
+    providerId: typeof v.providerId === 'string' ? v.providerId : undefined,
+  };
 }
 
 export function login(username: string, password: string) {
@@ -27,8 +45,43 @@ export function logout() {
   return request<{ ok: true }>('/api/logout', { method: 'POST' });
 }
 
-export function checkSession() {
-  return request<{ ok: true; user: CurrentUser }>('/api/session');
+export async function checkSession(): Promise<{ ok: true; user: CurrentUser }> {
+  const res = await request<unknown>('/api/session');
+  return { ok: true, user: parseUser(isRecord(res) ? res.user : null) };
+}
+
+// --- Streaming providers ---------------------------------------------------
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  maxConnections: number;
+  activeConnections: number;
+  available: boolean;
+}
+
+function parseProvider(v: unknown): ProviderInfo | null {
+  if (!isRecord(v) || typeof v.id !== 'string' || !v.id) return null;
+  const num = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) ? n : 0);
+  return {
+    id: v.id,
+    name: typeof v.name === 'string' && v.name ? v.name : v.id,
+    maxConnections: num(v.maxConnections),
+    activeConnections: num(v.activeConnections),
+    available: v.available === true,
+  };
+}
+
+export async function getProviders(): Promise<{ providers: ProviderInfo[]; selected: string }> {
+  const res = await request<unknown>('/api/providers');
+  if (!isRecord(res) || !Array.isArray(res.providers)) throw new Error('bad_providers');
+  const providers = res.providers.map(parseProvider).filter((p): p is ProviderInfo => p !== null);
+  return { providers, selected: typeof res.selected === 'string' ? res.selected : '' };
+}
+
+export async function setProvider(providerId: string): Promise<{ selected: string }> {
+  const res = await request<unknown>('/api/me/provider', { method: 'PUT', body: JSON.stringify({ providerId }) });
+  return { selected: isRecord(res) && typeof res.selected === 'string' ? res.selected : providerId };
 }
 
 // --- Admin -------------------------------------------------------------
@@ -202,11 +255,39 @@ export function search(q: string) {
   return request<{ live: SearchResult[]; series: SearchResult[] }>(`/api/search?q=${encodeURIComponent(q)}`);
 }
 
-export function getStreamToken(streamId: number, type: 'live' | 'series', ext?: string) {
-  return request<{ url: string; via: 'homelab' | 'cloud'; expiresInSeconds: number }>('/api/stream-token', {
-    method: 'POST',
-    body: JSON.stringify({ streamId, type, ext }),
-  });
+/** Thrown by getStreamToken when the selected provider has no free connections (HTTP 429). */
+export class ProviderBusyError extends Error {
+  constructor(
+    public providerId: string,
+    public alternatives: string[],
+  ) {
+    super('provider_busy');
+  }
+}
+
+export async function getStreamToken(streamId: number, type: 'live' | 'series', ext?: string) {
+  try {
+    const res = await request<unknown>('/api/stream-token', {
+      method: 'POST',
+      body: JSON.stringify({ streamId, type, ext }),
+    });
+    if (!isRecord(res) || typeof res.url !== 'string') throw new Error('bad_token');
+    return {
+      url: res.url,
+      via: res.via === 'homelab' ? ('homelab' as const) : ('cloud' as const),
+      expiresInSeconds: typeof res.expiresInSeconds === 'number' ? res.expiresInSeconds : 0,
+    };
+  } catch (err) {
+    const e = err as { status?: number; body?: unknown };
+    if (e.status === 429) {
+      const b = isRecord(e.body) ? e.body : {};
+      throw new ProviderBusyError(
+        typeof b.providerId === 'string' ? b.providerId : '',
+        Array.isArray(b.alternatives) ? b.alternatives.filter((a): a is string => typeof a === 'string') : [],
+      );
+    }
+    throw err;
+  }
 }
 
 export interface WatchHistoryEntry {

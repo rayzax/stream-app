@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { LazyMotion, domAnimation, MotionConfig } from 'motion/react';
-import { getSports, getStreamToken, recordWatch, type SportsEntry } from '../lib/api';
+import { getSports, getStreamToken, ProviderBusyError, recordWatch, type SportsEntry } from '../lib/api';
+import { useProviders } from '../lib/ProviderContext';
+import { toast } from 'sonner';
 import VideoPlayer from '../components/VideoPlayer';
 import { BackIcon } from '../components/icons';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
@@ -46,16 +48,55 @@ export default function Player() {
   const logo = searchParams.get('logo') ?? undefined;
   const seriesId = searchParams.get('seriesId');
 
+  const { providers, selected, selectedName, switchTo } = useProviders();
   const [token, setToken] = useState<{ url: string; via: 'cloud' | 'homelab' } | null>(null);
   const [error, setError] = useState(false);
+  // Provider at its stream limit (token 429, or the proxy 429ing mid-start).
+  const [busy, setBusy] = useState<{ providerId: string; alternatives: string[] } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [switching, setSwitching] = useState(false);
   const [sports, setSports] = useState<Record<string, SportsEntry[]> | null>(null);
 
   useEffect(() => {
     if (!streamId || !type) return;
+    setBusy(null);
+    setError(false);
+    setToken(null);
     getStreamToken(streamId, type, ext)
       .then((res) => setToken({ url: res.url, via: res.via }))
-      .catch(() => setError(true));
-  }, [streamId, type, ext]);
+      .catch((err) => {
+        if (err instanceof ProviderBusyError) setBusy({ providerId: err.providerId || selected, alternatives: err.alternatives });
+        else setError(true);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamId, type, ext, attempt]);
+
+  function onPlaybackError(status?: number) {
+    setToken(null);
+    if (status === 429) {
+      setBusy({
+        providerId: selected,
+        alternatives: (providers ?? []).filter((p) => p.id !== selected && p.available).map((p) => p.id),
+      });
+    } else {
+      setError(true);
+    }
+  }
+
+  const nameOf = (id: string) => providers?.find((p) => p.id === id)?.name ?? id;
+  const firstAlt = busy?.alternatives[0];
+
+  async function switchAndRetry(id: string) {
+    setSwitching(true);
+    try {
+      // The switch remounts the routed outlet, so this page re-requests its
+      // token against the new provider on its own.
+      await switchTo(id);
+    } catch {
+      toast.error("Couldn't switch provider.");
+      setSwitching(false);
+    }
+  }
 
   // Record a watch-history entry once playback is set up for an on-demand
   // title. The identity key is the series_id for an episode (so repeat
@@ -87,7 +128,15 @@ export default function Player() {
     return { league: null, others: [], current: null };
   }, [sports, streamId]);
 
-  if (error) return <div className="error-state">Couldn't start playback.</div>;
+  if (error)
+    return (
+      <div className="error-state flex flex-col items-center gap-3">
+        Couldn't start playback.
+        <Button variant="ghost" onClick={() => setAttempt((a) => a + 1)}>
+          Try again
+        </Button>
+      </div>
+    );
 
   const title = current ? (current.homeTeam && current.awayTeam ? `${current.awayTeam} at ${current.homeTeam}` : current.name) : name ?? '';
   const hasOthers = type === 'live' && !!league && others.length > 0;
@@ -100,17 +149,52 @@ export default function Player() {
     <LazyMotion features={domAnimation}>
       <MotionConfig reducedMotion="user">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px' }}>
+          <div className="player-back">
             <button onClick={() => navigate(-1)} aria-label="Back" className="ctl">
               <BackIcon />
             </button>
-            <span className="muted" style={{ color: 'var(--muted)' }}>
-              Back to {type === 'live' ? 'Sports' : 'Stream'}
-            </span>
+            <span style={{ color: 'var(--muted)' }}>Back to {type === 'live' ? 'Sports' : 'Stream'}</span>
           </div>
           <div className="player-layout">
             <section className="player-main">
-              {token ? <VideoPlayer src={token.url} isLive={type === 'live'} via={token.via} /> : <div className="video-wrap" />}
+              <div className="player-stage">
+                <button onClick={() => navigate(-1)} aria-label="Back" className="ctl player-stage-back">
+                  <BackIcon />
+                </button>
+                {busy ? (
+                  <div className="video-wrap">
+                    <div className="busy-panel" role="alert">
+                      <p className="busy-title">{nameOf(busy.providerId) || 'This provider'} is at its stream limit</p>
+                      <p className="busy-sub">All of its connections are in use right now.</p>
+                      <div className="busy-actions">
+                        {firstAlt && (
+                          <button className="btn" disabled={switching} onClick={() => void switchAndRetry(firstAlt)}>
+                            Switch to {nameOf(firstAlt)} and retry
+                          </button>
+                        )}
+                        <button className="sheet-action" disabled={switching} onClick={() => setAttempt((a) => a + 1)}>
+                          Try again
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : token ? (
+                  <VideoPlayer src={token.url} isLive={type === 'live'} via={token.via} providerName={selectedName} onPlaybackError={onPlaybackError} />
+                ) : (
+                  <div className="video-wrap" />
+                )}
+              </div>
+              <div className="player-info">
+                <div className="player-status" aria-live="polite">
+                  {type === 'live' && token && <span className="pill">LIVE</span>}
+                  <span>
+                    {busy
+                      ? 'Provider busy'
+                      : token
+                        ? `${selectedName ? `${selectedName} · ` : ''}via ${token.via === 'homelab' ? 'Homelab' : 'Cloud'}`
+                        : 'Connecting…'}
+                  </span>
+                </div>
               {title && <h1 className="page-title">{title}</h1>}
 
               {/* Mobile: bottom-sheet trigger instead of a stacked sidebar. */}
@@ -131,6 +215,7 @@ export default function Player() {
                   </DrawerContent>
                 </Drawer>
               )}
+              </div>
             </section>
 
             {/* Desktop: sidebar (hidden on mobile via CSS, see index.css .player-aside). */}

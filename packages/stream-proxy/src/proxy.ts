@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { verifyStreamToken, type StreamTokenPayload, type StreamType } from './tokens.js';
-import { liveUpstreamUrl, seriesUpstreamUrl, type XtreamCreds } from './xtreamUpstream.js';
+import { liveUpstreamUrl, seriesUpstreamUrl, DEFAULT_USER_AGENT, type XtreamCreds } from './xtreamUpstream.js';
 import { ConnectionTracker, type Lease } from './connectionTracker.js';
 import { LEGACY_PROVIDER_ID } from './providers.js';
 
@@ -14,6 +14,8 @@ export interface StreamProxyOptions {
   hmacKey: string;
   /** Shared with the API's /api/stream-token so both see the same counts. */
   tracker: ConnectionTracker;
+  /** Sent on every upstream request (default: VLC-style UA). */
+  userAgent?: string;
 }
 
 /** Streams the upstream response straight through — used for both continuous live TS and VOD files. */
@@ -33,6 +35,7 @@ function proxyBinary(upstreamRes: Response, reply: FastifyReply): FastifyReply {
 
 export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamProxyOptions): Promise<void> {
   const { hmacKey, tracker } = opts;
+  const userAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
   const providers = new Map(opts.providers.map((p) => [p.id, p]));
 
   // Verifies the token and resolves the provider it names. Tokens without
@@ -75,7 +78,7 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetch(liveUpstreamUrl(auth.provider, sid), { signal: lease.signal });
+      upstreamRes = await fetch(liveUpstreamUrl(auth.provider, sid), { signal: lease.signal, headers: { 'user-agent': userAgent } });
     } catch {
       lease.release();
       return reply.status(502).send({ error: 'upstream_unreachable' });
@@ -99,7 +102,10 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
     try {
       upstreamRes = await fetch(seriesUpstreamUrl(auth.provider, sid, ext ?? 'mp4'), {
         signal: lease.signal,
-        headers: req.headers.range ? { range: req.headers.range as string } : undefined,
+        headers: {
+          'user-agent': userAgent,
+          ...(req.headers.range ? { range: req.headers.range as string } : {}),
+        },
       });
     } catch {
       lease.release();

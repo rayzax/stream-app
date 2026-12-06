@@ -14,3 +14,4 @@ export {
   resolveProviderId,
 } from './providers.js';
 export type { ProviderConfig } from './providers.js';
+export { DEFAULT_USER_AGENT, resolveUserAgent } from './xtreamUpstream.js';

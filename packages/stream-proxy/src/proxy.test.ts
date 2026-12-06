@@ -13,8 +13,11 @@ after(async () => {
   for (const c of closers) await c();
 });
 
+const seenUa: Array<string | undefined> = [];
+
 async function setup(mode: 'endless' | 'error' = 'endless') {
-  const upstream = http.createServer((_req, res) => {
+  const upstream = http.createServer((req, res) => {
+    seenUa.push(req.headers['user-agent']);
     if (mode === 'error') {
       res.statusCode = 503;
       res.end('nope');
@@ -110,4 +113,13 @@ test('unknown provider is 401; missing p maps to primary', async () => {
   assert.equal(tracker.activeCount('primary'), 1);
   legacy.destroy();
   await waitFor(() => tracker.activeCount('primary') === 0);
+});
+
+test('sends an explicit User-Agent upstream', async () => {
+  const { base, tracker } = await setup();
+  const c = await open(`${base}/stream/live?token=${tok({ sess: 's9', p: 'elite' })}`);
+  assert.equal(c.status, 200);
+  assert.equal(seenUa[seenUa.length - 1], 'VLC/3.0.20 LibVLC/3.0.20');
+  c.destroy();
+  await waitFor(() => tracker.activeCount('elite') === 0);
 });

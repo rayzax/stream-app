@@ -27,6 +27,10 @@ FROM node:22-slim
 WORKDIR /repo
 ENV NODE_ENV=production
 
+# ffmpeg (Debian's signed repo only) remuxes live MPEG-TS into HLS for AirPlay.
+# Stream copy only, no transcoding; fed over stdin so it never sees provider URLs.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/package.json ./package.json
 COPY --from=build /repo/apps/api/dist ./apps/api/dist

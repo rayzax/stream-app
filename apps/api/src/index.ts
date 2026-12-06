@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import { streamProxyPlugin, ConnectionTracker } from '@stream/proxy';
+import { streamProxyPlugin, ConnectionTracker, createHlsManager } from '@stream/proxy';
 import { loadConfig } from './config.js';
 import { requireSession, requireAdmin } from './lib/authGuard.js';
 import { authRoutes } from './routes/auth.js';
@@ -43,6 +43,8 @@ const mappings = new GameMappingStore();
 const watchHistory = new WatchHistoryStore();
 // One tracker shared by the token-issuing API and the in-process proxy so both see the same counts.
 const tracker = new ConnectionTracker();
+// ffmpeg is detected once; HLS routes answer 503 hls_unavailable without it.
+const hls = await createHlsManager(config.providers, (m) => fastify.log.warn(m));
 const registry = new ProviderRegistry(config, mappings);
 
 // --- Auth (public: /api/login, /api/logout) ---------------------------------
@@ -53,8 +55,8 @@ await fastify.register(async (instance) => {
   instance.addHook('preHandler', requireSession(config.sessionSigningKey, users, (requested) => registry.resolveId(requested)));
   instance.get('/api/session', async (req) => ({ ok: true, user: req.user }));
   await catalogRoutes(instance, registry);
-  await providerRoutes(instance, config, users, tracker);
-  await streamRoutes(instance, config, tracker);
+  await providerRoutes(instance, config, users, tracker, hls);
+  await streamRoutes(instance, config, tracker, hls);
   await watchHistoryRoutes(instance, watchHistory);
 
   // Admin-only sub-group — same session requirement plus a role check.
@@ -72,6 +74,7 @@ await fastify.register(streamProxyPlugin, {
   hmacKey: config.streamTokenHmacKey,
   tracker,
   userAgent: config.userAgent,
+  hls,
 });
 
 // --- Static frontend (built React app) + SPA fallback -----------------------

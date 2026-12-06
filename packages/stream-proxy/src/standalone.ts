@@ -5,6 +5,7 @@ import { streamProxyPlugin } from './proxy.js';
 import { ConnectionTracker } from './connectionTracker.js';
 import { parseProvidersFromEnv } from './providers.js';
 import { resolveUserAgent } from './xtreamUpstream.js';
+import { createHlsManager } from './hlsSessions.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -45,6 +46,7 @@ await fastify.register(streamProxyPlugin, {
   hmacKey: requireEnv('STREAM_TOKEN_HMAC_KEY'),
   tracker: new ConnectionTracker(),
   userAgent: resolveUserAgent(process.env),
+  hls: await createHlsManager(providers, (m) => fastify.log.warn(m)),
 });
 
 const port = Number(process.env.PORT ?? 8181);

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { ConnectionTracker } from '@stream/proxy';
+import type { ConnectionTracker, HlsSessionManager } from '@stream/proxy';
 import type { AppConfig } from '../config.js';
 import type { UserStore } from '../services/users.js';
 
@@ -8,10 +8,13 @@ export async function providerRoutes(
   config: AppConfig,
   users: UserStore,
   tracker: ConnectionTracker,
+  hls: HlsSessionManager,
 ): Promise<void> {
   // SECURITY: only id/name/capacity are ever exposed — never server/username/password.
   fastify.get('/api/providers', async (req) => {
     return {
+      // True when ffmpeg is installed and live HLS (AirPlay) can be served.
+      hlsAvailable: hls.available,
       providers: config.providers.map((p) => {
         const activeConnections = tracker.activeCount(p.id);
         return {

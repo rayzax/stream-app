@@ -15,3 +15,4 @@ export {
 } from './providers.js';
 export type { ProviderConfig } from './providers.js';
 export { DEFAULT_USER_AGENT, resolveUserAgent } from './xtreamUpstream.js';
+export { HlsSessionManager, createHlsManager, detectFfmpeg, isValidSegmentName, rewritePlaylist } from './hlsSessions.js';

@@ -143,3 +143,14 @@ test('unknown provider ids get the default profile; secret overrides win', () =>
   assert.equal(o.seriesIncludePatterns, undefined);
   assert.deepEqual(o.seriesExcludePatterns, []);
 });
+
+test('displayChannelName strips the elite prefix and status glyph but keeps "+"', async () => {
+  const { displayChannelName } = await import('./catalogCache.js');
+  const { getProviderProfile } = await import('./providerProfiles.js');
+  const elite = getProviderProfile('elite', { liveIncludePatterns: [], seriesExcludePatterns: [] });
+  assert.equal(displayChannelName('US - A&E EAST HD ◉', elite), 'A&E EAST HD');
+  assert.equal(displayChannelName('US - ESPN+ 001 : SALISBURY FC @ BLACKPOOL', elite), 'ESPN+ 001 : SALISBURY FC @ BLACKPOOL');
+  assert.equal(displayChannelName('US - AMC+', elite), 'AMC+');
+  const legacy = getProviderProfile('primary', { liveIncludePatterns: [], seriesExcludePatterns: [] });
+  assert.equal(displayChannelName('AT&T: 4UV', legacy), 'AT&T: 4UV');
+});

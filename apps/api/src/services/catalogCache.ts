@@ -87,6 +87,17 @@ export function normalizeGuideName(name: string, profile: ProviderProfile): stri
     .trim();
 }
 
+/**
+ * Name shown to users: the provider's region prefix (e.g. "US - ") and
+ * trailing status glyphs (e.g. "◉") removed. Unlike normalizeGuideName it
+ * keeps meaningful trailing characters like "+" (ESPN+, AMC+). Providers
+ * with no channelNamePrefix in their profile are unchanged.
+ */
+export function displayChannelName(name: string, profile: ProviderProfile): string {
+  const cleaned = stripChannelPrefix(name, profile).replace(/[\s\u25C9\u25CF\u25CB\u2022\u2605\u2606]+$/u, '').trim();
+  return cleaned || name;
+}
+
 export function leagueFromToken(name: string): string | undefined {
   return leadingLeagueToken(name);
 }
@@ -351,7 +362,7 @@ export class CatalogCache {
         return {
           streamId: s.stream_id,
           num: s.num,
-          name: s.name,
+          name: displayChannelName(s.name, this.opts.profile),
           logo: s.stream_icon,
           categoryName,
           now: n ? { title: n.title, start: n.start.toISOString(), stop: n.stop.toISOString() } : undefined,
@@ -514,7 +525,7 @@ export class CatalogCache {
       .map((s) => ({
         type: 'live' as const,
         streamId: s.stream_id,
-        name: s.name,
+        name: displayChannelName(s.name, this.opts.profile),
         categoryName: this.liveCategoriesById.get(s.category_id)?.category_name ?? '',
       }));
     const seriesMatches = this.seriesList

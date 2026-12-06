@@ -8,6 +8,8 @@ export interface StreamTokenPayload {
   /** Container extension for a series episode (e.g. "mp4", "mkv"); ignored for live. */
   ext?: string;
   t: StreamType;
+  /** Provider id. Absent on tokens issued before multi-provider support (proxy treats as 'primary'). */
+  p?: string;
   /** App session id — lets the proxy enforce one active upstream per session. */
   sess: string;
   /** Unix seconds expiry. */
@@ -57,6 +59,10 @@ export function verifyStreamToken(token: string, hmacKey: string): VerifyResult 
   } catch {
     return { ok: false, reason: 'malformed' };
   }
+
+  if (!payload || typeof payload !== 'object') return { ok: false, reason: 'malformed' };
+  if (payload.p !== undefined && typeof payload.p !== 'string') return { ok: false, reason: 'malformed' };
+  if (typeof payload.sid !== 'string' || typeof payload.sess !== 'string') return { ok: false, reason: 'malformed' };
 
   if (typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) {
     return { ok: false, reason: 'expired' };

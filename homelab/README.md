@@ -40,7 +40,20 @@ This is meant to be a single variable change, no code changes:
   falls back to Cloud Run** and the player shows "Streaming via Cloud"
   instead of "Streaming via Homelab" — no action needed on your end.
 
+## Provider configuration
+
+The proxy reads `XTREAM_PROVIDERS` (the same JSON array as the `xtream-providers`
+secret; tokens carry the provider id, so it must list the same ids) and falls
+back to the legacy `XTREAM_SERVER/USERNAME/PASSWORD` as provider `primary`.
+
 ## Known limitation
+
+**Connection limits are per process.** This proxy has its own in-memory
+connection tracker and knows nothing about streams served by Cloud Run (and
+vice versa). If both run against the same provider account, each enforces
+`maxConnections` independently, so total capacity can be double-counted and
+exceed the provider's real limit. Prefer one path per provider at a time.
+
 
 The "one active upstream stream per session" enforcement (to respect your
 provider's concurrent-connection limit) is in-memory per proxy process. It's

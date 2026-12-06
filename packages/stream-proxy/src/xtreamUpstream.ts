@@ -27,3 +27,14 @@ export function seriesUpstreamUrl(creds: XtreamCreds, episodeId: string, ext: st
   const safeExt = ext.replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
   return `${base}/series/${encodeURIComponent(creds.username)}/${encodeURIComponent(creds.password)}/${encodeURIComponent(episodeId)}.${safeExt}`;
 }
+
+/**
+ * Some providers reset connections for the default UAs of curl/python-style
+ * clients, so every upstream request sends an explicit one. Default mimics VLC.
+ */
+export const DEFAULT_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
+
+export function resolveUserAgent(env: Record<string, string | undefined>): string {
+  const ua = env.XTREAM_USER_AGENT?.trim();
+  return ua && ua.length <= 200 && !/[\r\n]/.test(ua) ? ua : DEFAULT_USER_AGENT;
+}

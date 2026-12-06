@@ -135,6 +135,28 @@ disable, or delete the last one. If you ever lock yourself out entirely
 - **Session signing key**: same idea, via `session-signing-key` — rotating
   it logs out every active session (safe, just re-login).
 
+## Providers
+
+Providers live in the `xtream-providers` secret (JSON array of
+`{id, name, maxConnections, server, username, password}`), exposed to the
+app as `XTREAM_PROVIDERS`. If unset, the legacy `XTREAM_SERVER/USERNAME/PASSWORD`
+become a single provider `primary` (cap 1). `DEFAULT_PROVIDER_ID` (Terraform
+`default_provider_id`) picks the provider for users who have not chosen one.
+How each provider's categories/channels are interpreted (US filters, series
+include/exclude, game-channel naming) is code, in
+`apps/api/src/services/providerProfiles.ts`; unknown ids use the default
+profile. The upstream User-Agent defaults to `VLC/3.0.20 LibVLC/3.0.20`
+(override with `XTREAM_USER_AGENT`) because some providers reset connections
+for curl/python UAs. Threat model: `docs/security/multi-provider-threat-model.md`.
+
+- **Add or update a provider**: `PROJECT_ID=... ./scripts/add-provider.sh`
+  prompts (no echo) for id/name/limit/server/credentials and writes a new
+  version of the `xtream-providers` secret. `./scripts/show-providers.sh`
+  lists them with credentials redacted. Restart/redeploy Cloud Run afterwards
+  (secrets are resolved at container start). One-time: the secret exists out
+  of band, so import it into Terraform state before the first apply:
+  `terraform import 'google_secret_manager_secret.secrets["xtream-providers"]' projects/stream-iptv-prd/secrets/xtream-providers`
+
 ## Known limitations
 
 - **In-memory, per-process state**: login rate-limiting and the "one active
@@ -142,11 +164,18 @@ disable, or delete the last one. If you ever lock yourself out entirely
   why Cloud Run's `max_instance_count` is pinned to 1 — reliable
   enforcement needs a single instance. Don't raise it without adding a
   shared store (e.g. moving these into Firestore/Redis) first.
-- **Stream concurrency is per logged-in user, not account-wide**: all app
-  users share one underlying Xtream subscription. If your provider only
-  allows N concurrent connections, two different app users streaming at
-  once can still exceed that — the one-active-stream guard only dedupes a
-  single user's own multiple devices/tabs, not across different users.
+- **Connection limits are account-wide per provider, but in-memory**: each
+  provider has a `maxConnections` cap (from the `xtream-providers` secret)
+  enforced across ALL app users by an in-process tracker (one active stream
+  per session; a user switching channels replaces their own). Over-limit
+  requests get HTTP 429 `provider_busy`. Because the counters live in
+  memory, Cloud Run `max_instance_count` must stay 1, and the homelab proxy
+  keeps its own separate counters — running both against the same provider
+  can exceed its real limit. Scale-to-zero resets counts (streams are gone
+  too, so that is consistent).
+- **Memory**: each provider keeps its own filtered catalog in memory
+  (refreshed one provider at a time). The 4Gi container is sized for two
+  large catalogs; adding more providers needs a re-check.
 - **Sports detection** is heuristic (provider event-channel naming +
   XMLTV "now playing" + a loose team-name match against ESPN's public
   scoreboard). It won't be perfect for every provider/channel naming

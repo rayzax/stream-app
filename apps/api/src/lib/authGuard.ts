@@ -5,13 +5,14 @@ import type { UserStore } from '../services/users.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    user?: UserRecord;
+    /** providerId here is the EFFECTIVE provider (user's choice if still configured, else the default). */
+    user?: UserRecord & { providerId: string };
     /** Alias for user.id — kept distinct since the stream-proxy only cares about this. */
     sessionId?: string;
   }
 }
 
-export function requireSession(signingKey: string, users: UserStore) {
+export function requireSession(signingKey: string, users: UserStore, resolveProvider: (requested: string | undefined) => string) {
   return async function authGuard(req: FastifyRequest, reply: FastifyReply): Promise<void> {
     const cookieValue = req.cookies?.stream_session;
     const session = verifySessionCookie(cookieValue, signingKey);
@@ -24,7 +25,7 @@ export function requireSession(signingKey: string, users: UserStore) {
       reply.status(401).send({ error: 'unauthenticated' });
       return;
     }
-    req.user = user;
+    req.user = { ...user, providerId: resolveProvider(user.providerId) };
     req.sessionId = user.id;
   };
 }

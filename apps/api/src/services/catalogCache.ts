@@ -1,10 +1,10 @@
 import { Storage } from '@google-cloud/storage';
-import type { AppConfig } from '../config.js';
 import { XtreamClient, type XtreamCategory, type XtreamLiveStream, type XtreamSeries } from './xtreamClient.js';
 import { parseXmltv, buildEpgIndex, nowNextFromIndex, type EpgProgramme } from './epg.js';
-import { fetchLiveGamesByLeague, SPORTS_LEAGUES, type LiveGame } from './espnScoreboard.js';
-import { GameMappingStore, type GameMapping } from './gameMappings.js';
+import { SPORTS_LEAGUES, type LiveGame } from './espnScoreboard.js';
+import type { GameMapping } from './gameMappings.js';
 import { GUIDE_CHANNELS } from './guideChannels.js';
+import { stripChannelPrefix, type ProviderProfile } from './providerProfiles.js';
 
 function groupBy<T>(items: T[], keyFn: (item: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -57,10 +57,39 @@ interface CachedSnapshot {
   liveStreams: XtreamLiveStream[];
   seriesCategories: XtreamCategory[];
   seriesList: XtreamSeries[];
-  xmltv: string;
+  /** null = XMLTV fetch failed this round: keep the existing EPG index untouched. */
+  xmltv: string | null;
 }
 
-const CACHE_OBJECT = 'catalog-cache.json';
+const LEGACY_CACHE_OBJECT = 'catalog-cache.json';
+const cacheObjectFor = (providerId: string) => `catalog-cache-${providerId}.json`;
+
+export interface CatalogCacheOptions {
+  providerId: string;
+  cacheBucket: string;
+  profile: ProviderProfile;
+}
+
+/** A live stream considered for sports detection, with league resolved ahead of time. */
+interface SportsCandidate {
+  stream: XtreamLiveStream;
+  league: string;
+  rank: number;
+  /** Provider prefix stripped. */
+  name: string;
+}
+
+/** Removes the generic "US:" / "US -" decoration and trailing symbols (e.g. "◉") so guide slots match across providers. */
+export function normalizeGuideName(name: string, profile: ProviderProfile): string {
+  return stripChannelPrefix(name, profile)
+    .replace(/^US\s*[:\-|]\s*/i, '')
+    .replace(/[^A-Za-z0-9)]+$/, '')
+    .trim();
+}
+
+export function leagueFromToken(name: string): string | undefined {
+  return leadingLeagueToken(name);
+}
 
 const LEAGUE_TOKEN_TO_LABEL: Record<string, string> = {
   NFL: 'Live NFL',
@@ -132,24 +161,21 @@ export class CatalogCache {
   private liveStreamsByCategory = new Map<string, XtreamLiveStream[]>();
   private seriesByCategory = new Map<string, XtreamSeries[]>();
   private epgIndex = new Map<string, EpgProgramme[]>();
-  // Last-known-good RAW (pre-filter) values, so a partial refreshFull()
-  // failure on one endpoint can fall back per-piece instead of all-or-nothing.
-  private rawLiveCategories: XtreamCategory[] = [];
-  private rawLiveStreams: XtreamLiveStream[] = [];
-  private rawSeriesCategories: XtreamCategory[] = [];
-  private rawSeriesList: XtreamSeries[] = [];
-  private rawXmltv = '';
+  // Only the already-filtered catalog is retained (it doubles as the
+  // last-known-good per-piece fallback) — raw provider responses are
+  // transient, to keep two full catalogs inside the container's memory.
+  private guideNames: string[] = [];
+  private sportsCandidates: SportsCandidate[] = [];
   private liveGamesByLeague: Record<string, LiveGame[]> = {};
   private gameMappings: GameMapping[] = [];
   private lastFullRefresh: Date | null = null;
   private storage?: Storage;
-  private mappingStore = new GameMappingStore();
 
   constructor(
-    private config: AppConfig,
+    private opts: CatalogCacheOptions,
     private xtream: XtreamClient,
   ) {
-    if (config.cacheBucket) {
+    if (opts.cacheBucket) {
       this.storage = new Storage();
     }
   }
@@ -178,18 +204,20 @@ export class CatalogCache {
     const pick = <T,>(label: string, result: PromiseSettledResult<T>, fallback: T): T => {
       if (result.status === 'fulfilled') return result.value;
       failures.push(label);
-      console.error(`Catalog refresh: ${label} failed, keeping last-known value`, result.reason);
+      // Log only a sanitized message: never the raw error object (could carry request URLs with credentials).
+      const reason = result.reason as { message?: string; cause?: { code?: string } };
+      console.error(`Catalog refresh [${this.opts.providerId}]: ${label} failed, keeping last-known value (${reason?.cause?.code ?? reason?.message ?? 'unknown'})`);
       return fallback;
     };
 
-    const snapshot: CachedSnapshot = {
+    const snapshot = this.filterSnapshot({
       savedAt: new Date().toISOString(),
-      liveCategories: pick('get_live_categories', liveCategoriesR, this.rawLiveCategories),
-      liveStreams: pick('get_live_streams', liveStreamsR, this.rawLiveStreams),
-      seriesCategories: pick('get_series_categories', seriesCategoriesR, this.rawSeriesCategories),
-      seriesList: pick('get_series', seriesListR, this.rawSeriesList),
-      xmltv: pick('xmltv.php', xmltvR, this.rawXmltv),
-    };
+      liveCategories: pick('get_live_categories', liveCategoriesR, this.liveCategories),
+      liveStreams: pick('get_live_streams', liveStreamsR, this.liveStreams),
+      seriesCategories: pick('get_series_categories', seriesCategoriesR, this.seriesCategories),
+      seriesList: pick('get_series', seriesListR, this.seriesList),
+      xmltv: pick<string | null>('xmltv.php', xmltvR as PromiseSettledResult<string | null>, null),
+    });
 
     const anySucceeded = failures.length < 5;
     if (anySucceeded) {
@@ -204,54 +232,82 @@ export class CatalogCache {
     }
   }
 
-  /** Cheap refresh for the Sports tab: re-pulls ESPN scores + admin game mappings. */
-  async refreshSportsOnly(): Promise<void> {
-    const [liveGamesByLeague, gameMappings] = await Promise.all([
-      fetchLiveGamesByLeague(),
-      this.mappingStore.list().catch((err) => {
-        console.error('Failed to load game mappings', err);
-        return this.gameMappings; // keep last-known on transient Firestore error
-      }),
-    ]);
+  /**
+   * Sports tab inputs. ESPN scores are fetched ONCE by the ProviderRegistry and
+   * shared across providers; mappings are already filtered to this provider.
+   */
+  setSportsData(liveGamesByLeague: Record<string, LiveGame[]>, gameMappings?: GameMapping[]): void {
     this.liveGamesByLeague = liveGamesByLeague;
-    this.gameMappings = gameMappings;
+    if (gameMappings) this.gameMappings = gameMappings;
   }
 
-  private applySnapshot(snapshot: CachedSnapshot): void {
-    // Live TV uses an include-list (this provider tags US channels with a
-    // reliable "US|" prefix). Series categories have no such tag — they're
-    // named by streaming service with no region marker at all, or an
-    // explicit "<code> - " prefix for foreign-language catalogs — so they
-    // use an exclude-list instead; see parseSeriesExcludePatterns().
-    const liveFilter = (c: XtreamCategory) => matchesUsFilter(c.category_name, this.config.usFilterPatterns);
-    const seriesFilter = (c: XtreamCategory) => !matchesUsFilter(c.category_name, this.config.seriesExcludePatterns);
-    const liveCategories = snapshot.liveCategories.filter(liveFilter);
+  /** Idempotent: applying it to already-filtered data (retained fallbacks) is a no-op. */
+  private filterSnapshot(raw: CachedSnapshot): CachedSnapshot {
+    const profile = this.opts.profile;
+    const liveCategories = raw.liveCategories.filter((c) => matchesUsFilter(c.category_name, profile.liveIncludePatterns));
     const liveCategoryIds = new Set(liveCategories.map((c) => c.category_id));
-    const seriesCategories = snapshot.seriesCategories.filter(seriesFilter);
+    const seriesFilter = profile.seriesIncludePatterns
+      ? (c: XtreamCategory) => matchesUsFilter(c.category_name, profile.seriesIncludePatterns!)
+      : (c: XtreamCategory) => !matchesUsFilter(c.category_name, profile.seriesExcludePatterns);
+    const seriesCategories = raw.seriesCategories.filter(seriesFilter);
     const seriesCategoryIds = new Set(seriesCategories.map((c) => c.category_id));
+    const skip = profile.skipChannelPattern;
+    return {
+      savedAt: raw.savedAt,
+      liveCategories,
+      liveStreams: raw.liveStreams.filter((s) => liveCategoryIds.has(s.category_id) && !(skip && skip.test(s.name.trim()))),
+      seriesCategories,
+      seriesList: raw.seriesList.filter((s) => seriesCategoryIds.has(s.category_id)),
+      xmltv: raw.xmltv,
+    };
+  }
 
-    this.liveCategories = liveCategories;
-    this.liveStreams = snapshot.liveStreams.filter((s) => liveCategoryIds.has(s.category_id));
-    this.seriesCategories = seriesCategories;
-    this.seriesList = snapshot.seriesList.filter((s) => seriesCategoryIds.has(s.category_id));
+  /** `snapshot` must already be filtered (see filterSnapshot). */
+  private applySnapshot(snapshot: CachedSnapshot): void {
+    const profile = this.opts.profile;
+    this.liveCategories = snapshot.liveCategories;
+    this.liveStreams = snapshot.liveStreams;
+    this.seriesCategories = snapshot.seriesCategories;
+    this.seriesList = snapshot.seriesList;
 
-    this.liveCategoriesById = new Map(liveCategories.map((c) => [c.category_id, c]));
-    this.seriesCategoriesById = new Map(seriesCategories.map((c) => [c.category_id, c]));
+    this.liveCategoriesById = new Map(this.liveCategories.map((c) => [c.category_id, c]));
+    this.seriesCategoriesById = new Map(this.seriesCategories.map((c) => [c.category_id, c]));
     this.liveStreamsByCategory = groupBy(this.liveStreams, (s) => s.category_id);
     this.seriesByCategory = groupBy(this.seriesList, (s) => s.category_id);
-    this.epgIndex = buildEpgIndex(parseXmltv(snapshot.xmltv));
+    if (snapshot.xmltv !== null) {
+      // Keep only programmes for channels we actually serve.
+      const keep = new Set<string>();
+      for (const s of this.liveStreams) if (s.epg_channel_id) keep.add(s.epg_channel_id);
+      this.epgIndex = buildEpgIndex(parseXmltv(snapshot.xmltv), keep);
+    }
 
-    this.rawLiveCategories = snapshot.liveCategories;
-    this.rawLiveStreams = snapshot.liveStreams;
-    this.rawSeriesCategories = snapshot.seriesCategories;
-    this.rawSeriesList = snapshot.seriesList;
-    this.rawXmltv = snapshot.xmltv;
+    this.guideNames = this.liveStreams.map((s) => normalizeGuideName(s.name, profile));
+    this.sportsCandidates = this.buildSportsCandidates();
+  }
+
+  private buildSportsCandidates(): SportsCandidate[] {
+    const profile = this.opts.profile;
+    const out: SportsCandidate[] = [];
+    for (const stream of this.liveStreams) {
+      const categoryName = this.liveCategoriesById.get(stream.category_id)?.category_name ?? '';
+      const name = stripChannelPrefix(stream.name, profile);
+      const rule = profile.leagueFromCategory?.find((r) => r.pattern.test(categoryName));
+      if (rule) {
+        out.push({ stream, league: rule.league, rank: rule.rank ?? 0, name });
+        continue;
+      }
+      if (profile.noSportsCategoryPatterns?.some((re) => re.test(categoryName))) continue;
+      const league = leadingLeagueToken(name);
+      if (league) out.push({ stream, league, rank: 0, name });
+    }
+    // Stable: main feeds (rank 0) are seen before secondary feeds when deduping per game.
+    return out.sort((a, b) => a.rank - b.rank);
   }
 
   private async persistSnapshot(snapshot: CachedSnapshot): Promise<void> {
     if (!this.storage) return;
     try {
-      const file = this.storage.bucket(this.config.cacheBucket).file(CACHE_OBJECT);
+      const file = this.storage.bucket(this.opts.cacheBucket).file(cacheObjectFor(this.opts.providerId));
       await file.save(JSON.stringify(snapshot), { contentType: 'application/json' });
     } catch (err) {
       console.error('Failed to persist catalog snapshot to GCS', err);
@@ -260,17 +316,23 @@ export class CatalogCache {
 
   async loadFromGcs(): Promise<boolean> {
     if (!this.storage) return false;
-    try {
-      const file = this.storage.bucket(this.config.cacheBucket).file(CACHE_OBJECT);
-      const [contents] = await file.download();
-      const snapshot = JSON.parse(contents.toString('utf8')) as CachedSnapshot;
-      this.applySnapshot(snapshot);
-      console.log(`Loaded last-good catalog snapshot from GCS (saved ${snapshot.savedAt})`);
-      return true;
-    } catch (err) {
-      console.error('No usable GCS snapshot to cold-start from', err);
-      return false;
+    const bucket = this.storage.bucket(this.opts.cacheBucket);
+    const candidates = [cacheObjectFor(this.opts.providerId)];
+    // Pre-multi-provider deployments wrote a single shared object; it belongs to 'primary'.
+    if (this.opts.providerId === 'primary') candidates.push(LEGACY_CACHE_OBJECT);
+    for (const name of candidates) {
+      try {
+        const [contents] = await bucket.file(name).download();
+        const snapshot = JSON.parse(contents.toString('utf8')) as CachedSnapshot;
+        this.applySnapshot(this.filterSnapshot(snapshot));
+        this.lastFullRefresh = new Date(snapshot.savedAt);
+        console.log(`Loaded last-good catalog snapshot ${name} from GCS (saved ${snapshot.savedAt})`);
+        return true;
+      } catch (err) {
+        console.error(`No usable GCS snapshot ${name} to cold-start from`, (err as Error).message);
+      }
     }
+    return false;
   }
 
   categoriesTv(): XtreamCategory[] {
@@ -310,8 +372,9 @@ export class CatalogCache {
     const now = new Date();
     const result: ChannelView[] = [];
     for (const slot of GUIDE_CHANNELS) {
-      const stream = this.liveStreams.find((s) => slot.pattern.test(s.name));
-      if (!stream) continue;
+      const idx = this.guideNames.findIndex((n) => slot.pattern.test(n));
+      if (idx < 0) continue;
+      const stream = this.liveStreams[idx];
       const channelId = stream.epg_channel_id ?? '';
       const { now: n, next } = nowNextFromIndex(this.epgIndex, channelId, now);
       result.push({
@@ -361,14 +424,11 @@ export class CatalogCache {
     // game rather than one per feed.
     const seenGames = new Set<string>();
 
-    for (const stream of this.liveStreams) {
-      const league = leadingLeagueToken(stream.name);
-      if (!league) continue;
-
+    for (const { stream, league, name: channelName } of this.sportsCandidates) {
       const liveGames = this.liveGamesByLeague[league] ?? [];
       if (liveGames.length === 0) continue; // nothing in-progress in this league right now
 
-      const matchedGame = liveGames.find((g) => channelMatchesLiveGame(stream.name, g));
+      const matchedGame = liveGames.find((g) => channelMatchesLiveGame(channelName, g));
       if (!matchedGame) continue; // likely a pre-game/post-game/network channel, not this live game
 
       const gameKey = `${league}|${matchedGame.homeTeam}|${matchedGame.awayTeam}`;
@@ -377,7 +437,7 @@ export class CatalogCache {
 
       result[league].push({
         streamId: stream.stream_id,
-        name: stream.name,
+        name: channelName,
         league,
         homeTeam: matchedGame.homeTeam,
         awayTeam: matchedGame.awayTeam,

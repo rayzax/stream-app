@@ -3,3 +3,14 @@ export type { StreamTokenPayload, StreamType, VerifyResult } from './tokens.js';
 export { streamProxyPlugin } from './proxy.js';
 export type { StreamProxyOptions } from './proxy.js';
 export type { XtreamCreds } from './xtreamUpstream.js';
+export type { ProxyProvider } from './proxy.js';
+export { ConnectionTracker } from './connectionTracker.js';
+export type { Lease } from './connectionTracker.js';
+export {
+  LEGACY_PROVIDER_ID,
+  parseProviderList,
+  parseProvidersFromEnv,
+  pickDefaultProviderId,
+  resolveProviderId,
+} from './providers.js';
+export type { ProviderConfig } from './providers.js';

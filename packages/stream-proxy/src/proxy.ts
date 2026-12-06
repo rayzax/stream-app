@@ -1,42 +1,23 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { verifyStreamToken } from './tokens.js';
+import { verifyStreamToken, type StreamTokenPayload, type StreamType } from './tokens.js';
 import { liveUpstreamUrl, seriesUpstreamUrl, type XtreamCreds } from './xtreamUpstream.js';
+import { ConnectionTracker, type Lease } from './connectionTracker.js';
+import { LEGACY_PROVIDER_ID } from './providers.js';
+
+export interface ProxyProvider extends XtreamCreds {
+  id: string;
+  maxConnections: number;
+}
 
 export interface StreamProxyOptions {
-  xtream: XtreamCreds;
+  providers: ProxyProvider[];
   hmacKey: string;
-}
-
-interface ActiveStream {
-  controller: AbortController;
-  /** sid+type, so re-requesting the SAME stream doesn't abort itself. */
-  key: string;
-}
-
-// Best-effort, per-process only — see README "known limitations" (no shared
-// store; reliable only when this proxy runs as a single instance, which is
-// why Cloud Run max_instance_count is pinned to 1 for this service).
-const activeBySession = new Map<string, ActiveStream>();
-
-function claimSession(sessionId: string, key: string): AbortController {
-  const existing = activeBySession.get(sessionId);
-  if (existing && existing.key !== key) {
-    existing.controller.abort();
-  }
-  const controller = new AbortController();
-  activeBySession.set(sessionId, { controller, key });
-  return controller;
-}
-
-function releaseSession(sessionId: string, controller: AbortController) {
-  const current = activeBySession.get(sessionId);
-  if (current && current.controller === controller) {
-    activeBySession.delete(sessionId);
-  }
+  /** Shared with the API's /api/stream-token so both see the same counts. */
+  tracker: ConnectionTracker;
 }
 
 /** Streams the upstream response straight through — used for both continuous live TS and VOD files. */
-async function proxyBinary(upstreamRes: Response, req: FastifyRequest, reply: FastifyReply): Promise<void> {
+function proxyBinary(upstreamRes: Response, reply: FastifyReply): FastifyReply {
   reply.status(upstreamRes.status);
   for (const header of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
     const value = upstreamRes.headers.get(header);
@@ -44,62 +25,91 @@ async function proxyBinary(upstreamRes: Response, req: FastifyRequest, reply: Fa
   }
   reply.header('cache-control', 'no-store');
   if (!upstreamRes.body) {
-    reply.send();
-    return;
+    return reply.send();
   }
-  reply.send(upstreamRes.body as unknown as NodeJS.ReadableStream);
+  // Must return the reply from the (async) handler, or Fastify ends the response early.
+  return reply.send(upstreamRes.body as unknown as NodeJS.ReadableStream);
 }
 
 export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamProxyOptions): Promise<void> {
-  const { xtream, hmacKey } = opts;
+  const { hmacKey, tracker } = opts;
+  const providers = new Map(opts.providers.map((p) => [p.id, p]));
+
+  // Verifies the token and resolves the provider it names. Tokens without
+  // `p` predate multi-provider support and map to the legacy 'primary'.
+  function authorize(
+    token: unknown,
+    type: StreamType,
+  ): { payload: StreamTokenPayload; provider: ProxyProvider } | null {
+    if (typeof token !== 'string' || !token) return null;
+    const verified = verifyStreamToken(token, hmacKey);
+    if (!verified.ok || verified.payload.t !== type) return null;
+    const provider = providers.get(verified.payload.p ?? LEGACY_PROVIDER_ID);
+    if (!provider) return null;
+    return { payload: verified.payload, provider };
+  }
+
+  // Acquire a connection slot; replies 429 (and returns null) when the
+  // provider is at capacity. The lease is released on EVERY exit path: the
+  // response closing (client abort, completion, upstream stream error) is
+  // covered by reply.raw 'close'; failures before streaming release directly.
+  function claim(req: FastifyRequest, reply: FastifyReply, provider: ProxyProvider, sess: string, key: string): Lease | null {
+    const lease = tracker.acquire(provider.id, sess, key, provider.maxConnections);
+    if (!lease) {
+      reply.status(429).send({ error: 'provider_busy', providerId: provider.id });
+      return null;
+    }
+    reply.raw.once('close', () => lease.release());
+    return lease;
+  }
 
   // Continuous raw MPEG-TS passthrough (see xtreamUpstream.ts for why this
   // isn't real HLS). fetch() follows the upstream's 302 to the actual
   // stream automatically.
-  fastify.get<{ Querystring: { token: string } }>('/stream/live', async (req, reply) => {
-    const verified = verifyStreamToken(req.query.token, hmacKey);
-    if (!verified.ok || verified.payload.t !== 'live') {
-      return reply.status(401).send({ error: 'invalid_token' });
-    }
-    const { sid, sess } = verified.payload;
-    const upstreamUrl = liveUpstreamUrl(xtream, sid);
-    const controller = claimSession(sess, `live:${sid}`);
-    req.raw.on('close', () => releaseSession(sess, controller));
+  fastify.get<{ Querystring: { token?: string } }>('/stream/live', async (req, reply) => {
+    const auth = authorize(req.query.token, 'live');
+    if (!auth) return reply.status(401).send({ error: 'invalid_token' });
+    const { sid, sess } = auth.payload;
+    const lease = claim(req, reply, auth.provider, sess, `live:${sid}`);
+    if (!lease) return reply;
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetch(upstreamUrl, { signal: controller.signal });
+      upstreamRes = await fetch(liveUpstreamUrl(auth.provider, sid), { signal: lease.signal });
     } catch {
+      lease.release();
       return reply.status(502).send({ error: 'upstream_unreachable' });
     }
     if (!upstreamRes.ok) {
+      lease.release();
+      void upstreamRes.body?.cancel().catch(() => {});
       return reply.status(502).send({ error: 'upstream_error', status: upstreamRes.status });
     }
-    return proxyBinary(upstreamRes, req, reply);
+    return proxyBinary(upstreamRes, reply);
   });
 
-  fastify.get<{ Querystring: { token: string } }>('/stream/series', async (req, reply) => {
-    const verified = verifyStreamToken(req.query.token, hmacKey);
-    if (!verified.ok || verified.payload.t !== 'series') {
-      return reply.status(401).send({ error: 'invalid_token' });
-    }
-    const { sid, ext, sess } = verified.payload;
-    const upstreamUrl = seriesUpstreamUrl(xtream, sid, ext ?? 'mp4');
-    const controller = claimSession(sess, `series:${sid}`);
-    req.raw.on('close', () => releaseSession(sess, controller));
+  fastify.get<{ Querystring: { token?: string } }>('/stream/series', async (req, reply) => {
+    const auth = authorize(req.query.token, 'series');
+    if (!auth) return reply.status(401).send({ error: 'invalid_token' });
+    const { sid, ext, sess } = auth.payload;
+    const lease = claim(req, reply, auth.provider, sess, `series:${sid}`);
+    if (!lease) return reply;
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetch(upstreamUrl, {
-        signal: controller.signal,
+      upstreamRes = await fetch(seriesUpstreamUrl(auth.provider, sid, ext ?? 'mp4'), {
+        signal: lease.signal,
         headers: req.headers.range ? { range: req.headers.range as string } : undefined,
       });
     } catch {
+      lease.release();
       return reply.status(502).send({ error: 'upstream_unreachable' });
     }
     if (!upstreamRes.ok && upstreamRes.status !== 206) {
+      lease.release();
+      void upstreamRes.body?.cancel().catch(() => {});
       return reply.status(502).send({ error: 'upstream_error', status: upstreamRes.status });
     }
-    return proxyBinary(upstreamRes, req, reply);
+    return proxyBinary(upstreamRes, reply);
   });
 }

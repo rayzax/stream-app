@@ -6,13 +6,19 @@ export interface VideoPlayerProps {
   src: string;
   isLive: boolean;
   via: 'cloud' | 'homelab';
+  providerName?: string;
+  /** Called when playback fails to start; `status` is the proxy's HTTP status when known (e.g. 429). */
+  onPlaybackError?: (status?: number) => void;
 }
 
 function isIos(): boolean {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) && !('MSStream' in window);
 }
 
-export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
+export default function VideoPlayer({ src, isLive, via, providerName, onPlaybackError }: VideoPlayerProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const errRef = useRef(onPlaybackError);
+  errRef.current = onPlaybackError;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mpegtsRef = useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
   const [started, setStarted] = useState(false);
@@ -58,6 +64,10 @@ export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
           const player = mpegts.createPlayer({ type: 'mse', isLive: true, url: src });
           mpegtsRef.current = player;
           player.attachMediaElement(video!);
+          // The proxy answers 429 when the provider is out of connections.
+          player.on(mpegts.Events.ERROR, (_type: string, _detail: string, info?: { code?: number }) => {
+            errRef.current?.(info?.code);
+          });
           player.load();
           try {
             void player.play();
@@ -111,12 +121,29 @@ export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
       iosVideo.webkitEnterFullscreen();
       return;
     }
-    video.requestFullscreen?.().then(() => {
+    // Fullscreen the wrapper (not the <video>) so our controls stay visible.
+    (wrapRef.current ?? video).requestFullscreen?.().then(() => {
       // Best-effort landscape lock on devices that support it (not iOS Safari).
       const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
       orientation.lock?.('landscape').catch(() => {});
     }).catch(() => {});
   }
+
+  // Rotating a phone to landscape while playing goes fullscreen where the API
+  // allows it. Skipped on iOS (no element fullscreen; webkitEnterFullscreen
+  // needs a user gesture) and swallowed if the browser wants a gesture.
+  useEffect(() => {
+    if (!started || isIos()) return;
+    const mql = window.matchMedia('(orientation: landscape) and (pointer: coarse) and (max-height: 600px)');
+    const onChange = () => {
+      const el = wrapRef.current;
+      if (!el) return;
+      if (mql.matches && !document.fullscreenElement) el.requestFullscreen?.().catch(() => {});
+      else if (!mql.matches && document.fullscreenElement === el) document.exitFullscreen?.().catch(() => {});
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [started]);
 
   function enterPip() {
     const video = videoRef.current;
@@ -126,6 +153,7 @@ export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
 
   return (
     <div
+      ref={wrapRef}
       className="video-wrap"
       onClick={() => started && showControls()}
       onTouchStart={() => started && showControls()}
@@ -134,6 +162,16 @@ export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
         ref={videoRef}
         playsInline
         controls={false}
+        onError={() => {
+          // <video> errors carry no HTTP status; probe the first byte to tell
+          // a provider-limit 429 from a genuine playback failure.
+          fetch(src, { headers: { Range: 'bytes=0-0' } })
+            .then((r) => {
+              void r.body?.cancel();
+              errRef.current?.(r.status);
+            })
+            .catch(() => errRef.current?.());
+        }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
       />
@@ -167,7 +205,10 @@ export default function VideoPlayer({ src, isLive, via }: VideoPlayerProps) {
             <VolumeIcon />
           </button>
           {isLive && <span className="pill">LIVE</span>}
-          <span className="source-badge">Streaming via {via === 'homelab' ? 'Homelab' : 'Cloud'}</span>
+          <span className="source-badge">
+            {providerName ? `${providerName} · ` : ''}
+            {via === 'homelab' ? 'Homelab' : 'Cloud'}
+          </span>
           <button className="ctl" onClick={enterPip} aria-label="Picture in picture" style={{ marginLeft: 'auto' }}>
             <PipIcon />
           </button>

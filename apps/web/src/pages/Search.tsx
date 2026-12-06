@@ -32,11 +32,13 @@ export default function Search() {
 
   return (
     <div className="page" style={{ maxWidth: 960, margin: '0 auto', width: '100%' }}>
-      <form className="search" role="search" onSubmit={(e) => e.preventDefault()}>
+      <form className="search" role="search" aria-label="Search" onSubmit={(e) => e.preventDefault()}>
         <SearchIcon />
         <input
           autoFocus
           type="search"
+          enterKeyHint="search"
+          aria-label="Search channels, shows, games"
           placeholder="Search channels, shows, games"
           value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -50,23 +52,20 @@ export default function Search() {
             {group.title} <span className="league-count">{group.items.length}</span>
           </h2>
           {group.items.map((item) => (
-            <div
+            <button
               key={`${item.type}-${item.streamId}`}
-              className="row"
-              style={{ cursor: 'pointer' }}
+              className="row row--full"
               onClick={() => {
                 if (item.type === 'series') navigate(`/series/${item.streamId}`);
                 else navigate(`/player/live/${item.streamId}?name=${encodeURIComponent(item.name)}`);
               }}
             >
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="row-name">{item.name}</div>
-                <div className="row-meta">{item.categoryName.replace(/^US\|\s*/i, '')}</div>
-              </div>
-              <span className={item.type === 'live' ? 'tag-live' : 'tag'}>
-                {item.type === 'live' ? 'LIVE' : 'TV SERIES'}
+              <span className="row-body">
+                <span className="row-name">{item.name}</span>
+                <span className="row-meta">{item.categoryName.replace(/^US\|\s*/i, '')}</span>
               </span>
-            </div>
+              <span className={item.type === 'live' ? 'tag-live' : 'tag'}>{item.type === 'live' ? 'LIVE' : 'TV SERIES'}</span>
+            </button>
           ))}
         </div>
       ))}

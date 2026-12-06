@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getTv, getTvGuide, type ChannelView, type TvCategory } from '../lib/api';
 import { Skeleton } from '../components/ui/skeleton';
+import { SearchIcon } from '../components/icons';
 
 function progressPct(now?: { start: string; stop: string }): number {
   if (!now) return 0;
   const start = new Date(now.start).getTime();
   const stop = new Date(now.stop).getTime();
   const current = Date.now();
-  if (stop <= start) return 0;
+  if (!(stop > start)) return 0;
   return Math.min(100, Math.max(0, ((current - start) / (stop - start)) * 100));
 }
 
@@ -77,32 +78,36 @@ function Guide() {
   );
 }
 
-function ChannelTile({ channel }: { channel: ChannelView }) {
+/** Compact channel list item: logo, name + number, now-playing title, thin progress bar. */
+function ChannelRow({ channel }: { channel: ChannelView }) {
   const navigate = useNavigate();
+  const [logoOk, setLogoOk] = useState(true);
   return (
-    <button className="tile" style={{ textAlign: 'left', border: '1px solid var(--border)', cursor: 'pointer' }} onClick={() => navigate(`/player/live/${channel.streamId}`)}>
-      <div className="tile-head">
-        <span className="tile-number">{channel.num}</span>
-        <span className="tile-name">{channel.name}</span>
-      </div>
-      {channel.now && (
-        <>
-          <span className="tile-label">Now</span>
-          <span className="tile-show">{channel.now.title}</span>
-          <div className="track">
+    <button className="chan-row" onClick={() => navigate(`/player/live/${channel.streamId}`)}>
+      <span className="chan-logo" aria-hidden="true">
+        {channel.logo && logoOk ? (
+          <img src={channel.logo} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setLogoOk(false)} />
+        ) : (
+          <span>{channel.num}</span>
+        )}
+      </span>
+      <span className="chan-text">
+        <span className="chan-name">
+          {channel.name}
+          <span className="chan-num">{channel.num}</span>
+        </span>
+        <span className="chan-now">{channel.now ? channel.now.title : 'No guide data'}</span>
+        {channel.now && (
+          <span className="chan-track" aria-hidden="true">
             <span style={{ width: `${progressPct(channel.now)}%` }} />
-          </div>
-        </>
-      )}
-      {channel.next && (
-        <>
-          <span className="tile-label">Next</span>
-          <span className="tile-show">{channel.next.title}</span>
-        </>
-      )}
+          </span>
+        )}
+      </span>
     </button>
   );
 }
+
+const categoryLabel = (c: TvCategory) => c.categoryName.replace(/^US\|\s*/i, '');
 
 function AllTv() {
   const [categories, setCategories] = useState<TvCategory[] | null>(null);
@@ -130,68 +135,61 @@ function AllTv() {
   if (error) return <div className="error-state">Couldn't load the channel guide.</div>;
   if (!categories) {
     return (
-      <div className="tv-layout w-full">
-        <div className="flex w-full flex-col gap-4">
-          <Skeleton className="h-10 w-full" />
-          <div className="grid grid--tiles">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-28 w-full" />
-            ))}
-          </div>
-        </div>
+      <div className="flex w-full flex-col gap-2 p-4">
+        <Skeleton className="h-11 w-full" />
+        {Array.from({ length: 8 }).map((_, i) => (
+          <Skeleton key={i} className="h-16 w-full" />
+        ))}
       </div>
     );
   }
 
-  const categoryLabel = (c: TvCategory) => c.categoryName.replace(/^US\|\s*/i, '');
-
   return (
     <div className="tv-layout">
-      {/* Mobile: sticky blurred chip row instead of a tall vertical list. */}
-      <div className="tv-chip-row">
+      {/* Phones: one sticky block under the app bar — category chips + filter. */}
+      <div className="tv-toolbar">
+        <div className="tv-chip-row" role="group" aria-label="Categories">
+          {categories.map((c) => (
+            <button key={c.categoryId} className="chip" aria-pressed={c.categoryId === selected} onClick={() => setSelected(c.categoryId)}>
+              {categoryLabel(c)}
+            </button>
+          ))}
+        </div>
+        <label className="search tv-filter-mobile">
+          <SearchIcon aria-hidden="true" />
+          <input type="search" placeholder="Filter channels" aria-label="Filter channels" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </label>
+      </div>
+      <aside className="tv-sidebar" aria-label="Categories">
+        <div className="tv-sidebar-label">Categories</div>
         {categories.map((c) => (
           <button
             key={c.categoryId}
-            className="chip"
-            aria-pressed={c.categoryId === selected}
+            className="cat"
+            aria-current={c.categoryId === selected ? 'true' : undefined}
             onClick={() => setSelected(c.categoryId)}
           >
             {categoryLabel(c)}
           </button>
         ))}
-      </div>
-      <aside className="tv-sidebar">
-        <div className="tv-sidebar-label">Categories</div>
-        {categories.map((c) => (
-          <a
-            key={c.categoryId}
-            href="#"
-            className="cat"
-            aria-current={c.categoryId === selected}
-            onClick={(e) => {
-              e.preventDefault();
-              setSelected(c.categoryId);
-            }}
-          >
-            {categoryLabel(c)}
-          </a>
-        ))}
       </aside>
       <section className="tv-main">
-        <div className="page-head">
-          <h1 className="page-title">{activeCategory?.categoryName.replace(/^US\|\s*/i, '') ?? ''}</h1>
+        <div className="page-head tv-head">
+          <h1 className="page-title">{activeCategory ? categoryLabel(activeCategory) : ''}</h1>
           <input
-            className="field"
-            style={{ maxWidth: 320 }}
+            className="field tv-filter-desktop"
+            type="search"
             placeholder="Filter channels"
+            aria-label="Filter channels"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
-        <div className="grid grid--tiles">
+        <div className="chan-list">
           {filteredChannels.map((ch) => (
-            <ChannelTile key={ch.streamId} channel={ch} />
+            <ChannelRow key={ch.streamId} channel={ch} />
           ))}
+          {filteredChannels.length === 0 && <div className="empty-state px-4">No channels match.</div>}
         </div>
       </section>
     </div>
@@ -205,7 +203,7 @@ export default function TV() {
 
   return (
     <div className="flex w-full flex-col">
-      <div className="flex gap-6 border-b border-border px-4 pt-3 md:px-0">
+      <div className="flex gap-6 border-b border-border px-4 md:px-8" role="group" aria-label="TV view">
         {([
           ['all', 'All TV'],
           ['guide', 'Guide'],

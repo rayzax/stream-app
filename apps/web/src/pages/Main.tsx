@@ -2,12 +2,13 @@ import { useNavigate } from 'react-router-dom';
 import { LazyMotion, domAnimation, MotionConfig } from 'motion/react';
 import { getSports, type SportsEntry } from '../lib/api';
 import { usePolling } from '../hooks/usePolling';
-import { PlayIcon, GlobeIcon } from '../components/icons';
+import { PlayIcon } from '../components/icons';
 import { ScoreFlip } from '../components/ScoreFlip';
 import EmblaRow from '../components/EmblaRow';
 import { Skeleton } from '../components/ui/skeleton';
 
 const LEAGUE_ORDER = ['Live NFL', 'Live CFB', 'Live NBA', 'Live CBB', 'Live MLB', 'Live NHL', 'Live Soccer', 'Live UFC/Boxing'];
+const short = (l: string) => l.replace('Live ', '');
 
 function GameCard({ entry }: { entry: SportsEntry }) {
   const navigate = useNavigate();
@@ -15,7 +16,7 @@ function GameCard({ entry }: { entry: SportsEntry }) {
   const hasScore = entry.homeScore !== undefined && entry.awayScore !== undefined;
 
   return (
-    <div className="card card--live min-w-[260px] shrink-0 basis-[260px]">
+    <div className="card card--live game-card">
       <span className="pill">LIVE</span>
       <div className="matchup">{matchup}</div>
       {hasScore && (
@@ -35,9 +36,9 @@ function GameCard({ entry }: { entry: SportsEntry }) {
 
 function LeagueSkeleton() {
   return (
-    <div className="flex gap-4">
+    <div className="flex gap-3">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="card min-w-[260px] shrink-0 basis-[260px]">
+        <div key={i} className="card game-card">
           <Skeleton className="h-5 w-14" />
           <Skeleton className="h-5 w-40" />
           <Skeleton className="h-7 w-24" />
@@ -54,7 +55,11 @@ export default function Main() {
   if (error && !data) return <div className="error-state">Couldn't load sports right now.</div>;
 
   const leagues = data?.leagues ?? {};
-  const orderedLeagues = [...LEAGUE_ORDER, ...Object.keys(leagues).filter((l) => !LEAGUE_ORDER.includes(l))];
+  const allLeagues = [...LEAGUE_ORDER, ...Object.keys(leagues).filter((l) => !LEAGUE_ORDER.includes(l))];
+  // Live leagues first; everything with nothing on collapses into one line
+  // instead of a wall of empty sections.
+  const liveLeagues = allLeagues.filter((l) => (leagues[l]?.length ?? 0) > 0);
+  const quietLeagues = allLeagues.filter((l) => (leagues[l]?.length ?? 0) === 0);
 
   return (
     <LazyMotion features={domAnimation}>
@@ -63,31 +68,33 @@ export default function Main() {
           <div className="page-head">
             <h1 className="page-title">Sports — Live now</h1>
           </div>
-          {orderedLeagues.map((league) => {
-            const games = leagues[league] ?? [];
-            return (
-              <section key={league} className="league-section">
-                <h2 className="league-heading">
-                  {league.replace('Live ', '')}
-                  <span className="league-count">{games.length > 0 ? `${games.length} live` : ''}</span>
-                </h2>
-                {loading && !data ? (
-                  <LeagueSkeleton />
-                ) : games.length === 0 ? (
-                  <div className="empty-state flex items-center gap-2">
-                    <GlobeIcon className="shrink-0 opacity-50" width={16} height={16} />
-                    Nothing live right now.
-                  </div>
-                ) : (
+          {loading && !data ? (
+            <section className="league-section">
+              <LeagueSkeleton />
+            </section>
+          ) : (
+            <>
+              {liveLeagues.map((league) => (
+                <section key={league} className="league-section" aria-label={short(league)}>
+                  <h2 className="league-heading">
+                    {short(league)}
+                    <span className="league-count">{leagues[league].length} live</span>
+                  </h2>
                   <EmblaRow>
-                    {games.map((g) => (
+                    {leagues[league].map((g) => (
                       <GameCard key={g.streamId} entry={g} />
                     ))}
                   </EmblaRow>
-                )}
-              </section>
-            );
-          })}
+                </section>
+              ))}
+              {liveLeagues.length === 0 && <div className="empty-state">Nothing live right now.</div>}
+              {quietLeagues.length > 0 && liveLeagues.length > 0 && (
+                <p className="quiet-line">
+                  <span>Nothing live:</span> {quietLeagues.map(short).join(' · ')}
+                </p>
+              )}
+            </>
+          )}
         </div>
       </MotionConfig>
     </LazyMotion>

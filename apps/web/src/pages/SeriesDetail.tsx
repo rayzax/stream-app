@@ -56,7 +56,7 @@ export default function SeriesDetail() {
         <BackIcon />
       </button>
       <div className="series-head">
-        {logo && <img className="series-cover" src={logo} alt="" />}
+        {logo && <img className="series-cover" src={logo} alt="" loading="lazy" referrerPolicy="no-referrer" />}
         <div style={{ minWidth: 0 }}>
           <h1 className="page-title">{name}</h1>
           {details.info.genre && <div className="poster-meta">{details.info.genre}</div>}
@@ -64,18 +64,15 @@ export default function SeriesDetail() {
         </div>
       </div>
 
-      <div className="flex gap-6 overflow-x-auto border-b border-border">
-        {seasons.map((s) => (
-          <button
-            key={s.season_number}
-            className="tab"
-            aria-current={season === s.season_number ? 'page' : undefined}
-            onClick={() => setSeason(s.season_number)}
-          >
-            {s.name || `Season ${s.season_number}`}
-          </button>
-        ))}
-      </div>
+      {seasons.length > 1 && (
+        <div className="chip-row chip-row--scroll" role="group" aria-label="Season">
+          {seasons.map((s) => (
+            <button key={s.season_number} className="chip" aria-pressed={season === s.season_number} onClick={() => setSeason(s.season_number)}>
+              {s.name || `Season ${s.season_number}`}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="episode-list">
         {episodes.map((ep) => (

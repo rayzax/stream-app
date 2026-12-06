@@ -10,7 +10,7 @@ function SeriesPoster({ series }: { series: SeriesView }) {
   const [loaded, setLoaded] = useState(false);
   return (
     <button
-      className="poster min-w-[150px] shrink-0 basis-[150px] cursor-pointer text-left"
+      className="poster poster-card cursor-pointer text-left"
       onClick={() => navigate(`/series/${series.seriesId}`)}
     >
       <div className="poster-art">
@@ -19,6 +19,7 @@ function SeriesPoster({ series }: { series: SeriesView }) {
             src={series.logo}
             alt=""
             loading="lazy"
+            referrerPolicy="no-referrer"
             onLoad={() => setLoaded(true)}
             className="transition-[filter,opacity] duration-300"
             style={{ filter: loaded ? 'blur(0)' : 'blur(8px)', opacity: loaded ? 1 : 0.4 }}
@@ -39,14 +40,14 @@ function HistoryPoster({ entry }: { entry: WatchHistoryEntry }) {
   const navigate = useNavigate();
   return (
     <button
-      className="poster min-w-[150px] shrink-0 basis-[150px] cursor-pointer text-left"
+      className="poster poster-card cursor-pointer text-left"
       onClick={() =>
         navigate(
           `/player/${entry.type}/${entry.playStreamId}?ext=${entry.ext}&name=${encodeURIComponent(entry.name)}&logo=${encodeURIComponent(entry.logo ?? '')}`,
         )
       }
     >
-      <div className="poster-art">{entry.logo ? <img src={entry.logo} alt="" loading="lazy" /> : '[POSTER]'}</div>
+      <div className="poster-art">{entry.logo ? <img src={entry.logo} alt="" loading="lazy" referrerPolicy="no-referrer" /> : '[POSTER]'}</div>
       <div className="poster-info">
         <div className="poster-title">{entry.name}</div>
       </div>
@@ -58,7 +59,7 @@ function RowSkeleton() {
   return (
     <EmblaRow>
       {Array.from({ length: 6 }).map((_, i) => (
-        <div key={i} className="poster min-w-[150px] shrink-0 basis-[150px]">
+        <div key={i} className="poster poster-card">
           <Skeleton className="aspect-[2/3] w-full rounded-none" />
           <div className="poster-info">
             <Skeleton className="h-4 w-full" />
@@ -109,7 +110,7 @@ export default function Stream() {
     <div className="page">
       <div className="page-head">
         <h1 className="page-title">Stream</h1>
-        <div className="search field max-w-[320px]" role="search">
+        <div className="search stream-search" role="search">
           <SearchIcon />
           <input
             type="search"

@@ -54,7 +54,16 @@ variable "github_repo" {
 }
 
 variable "cloud_run_max_instances" {
-  description = "Max Cloud Run instances for the app service."
+  # MUST stay 1: per-provider connection limits, the one-stream-per-session
+  # rule and login rate limiting are tracked in process memory. A second
+  # instance would have its own counters and silently exceed provider limits.
+  description = "Max Cloud Run instances for the app service (keep at 1: connection tracking is in-memory)."
   type        = number
-  default     = 3
+  default     = 1
+}
+
+variable "default_provider_id" {
+  description = "Provider id (from the xtream-providers secret) used for users who have not chosen one. Empty/unknown = first provider in the secret."
+  type        = string
+  default     = ""
 }

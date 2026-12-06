@@ -7,3 +7,4 @@ budget_amount_usd   = 25
 github_repo         = "rayzax/stream-app"
 stream_mode         = "cloudrun"
 homelab_proxy_url   = ""
+default_provider_id = "elite"

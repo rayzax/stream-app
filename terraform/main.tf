@@ -3,6 +3,7 @@ locals {
     "xtream-server",
     "xtream-username",
     "xtream-password",
+    "xtream-providers",
     "app-password-hash",
     "session-signing-key",
     "stream-token-hmac-key",
@@ -198,6 +199,10 @@ resource "google_cloud_run_v2_service" "app" {
         value = var.homelab_proxy_url
       }
       env {
+        name  = "DEFAULT_PROVIDER_ID"
+        value = var.default_provider_id
+      }
+      env {
         name  = "CACHE_BUCKET"
         value = google_storage_bucket.cache.name
       }
@@ -219,6 +224,7 @@ resource "google_cloud_run_v2_service" "app" {
           XTREAM_SERVER          = "xtream-server"
           XTREAM_USERNAME        = "xtream-username"
           XTREAM_PASSWORD        = "xtream-password"
+          XTREAM_PROVIDERS       = "xtream-providers"
           APP_PASSWORD_HASH      = "app-password-hash"
           SESSION_SIGNING_KEY    = "session-signing-key"
           STREAM_TOKEN_HMAC_KEY  = "stream-token-hmac-key"

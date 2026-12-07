@@ -3,6 +3,7 @@ import { verifyStreamToken, type StreamTokenPayload, type StreamType } from './t
 import { liveUpstreamUrl, seriesUpstreamUrl, DEFAULT_USER_AGENT, type XtreamCreds } from './xtreamUpstream.js';
 import { ConnectionTracker, type Lease } from './connectionTracker.js';
 import { LEGACY_PROVIDER_ID } from './providers.js';
+import { isValidSegmentName, rewritePlaylist, type HlsSessionManager } from './hlsSessions.js';
 
 export interface ProxyProvider extends XtreamCreds {
   id: string;
@@ -16,6 +17,8 @@ export interface StreamProxyOptions {
   tracker: ConnectionTracker;
   /** Sent on every upstream request (default: VLC-style UA). */
   userAgent?: string;
+  /** Live-HLS (AirPlay) session manager; routes answer 503 hls_unavailable without it. */
+  hls?: HlsSessionManager;
 }
 
 /** Streams the upstream response straight through — used for both continuous live TS and VOD files. */
@@ -117,5 +120,56 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
       return reply.status(502).send({ error: 'upstream_error', status: upstreamRes.status });
     }
     return proxyBinary(upstreamRes, reply);
+  });
+
+  // --- Live HLS for AirPlay (remuxed server-side, see hlsSessions.ts) ---------
+  // Reuses `t:'live'` tokens: same stream, same authority, different delivery.
+  // Playlist/segment requests never touch the tracker; only session start does.
+  const hls = opts.hls;
+  if (hls) fastify.addHook('onClose', async () => hls.shutdown());
+
+  fastify.get<{ Querystring: { token?: string } }>('/stream/hls/live.m3u8', async (req, reply) => {
+    const auth = authorize(req.query.token, 'live');
+    if (!auth) return reply.status(401).send({ error: 'invalid_token' });
+    if (!hls || !hls.available) return reply.status(503).send({ error: 'hls_unavailable' });
+    const { sid, sess } = auth.payload;
+    const started = await hls.getOrStart({
+      providerId: auth.provider.id,
+      sess,
+      sid,
+      maxConnections: auth.provider.maxConnections,
+      tracker,
+      openUpstream: (signal) => fetch(liveUpstreamUrl(auth.provider, sid), { signal, headers: { 'user-agent': userAgent } }),
+    });
+    if (!started.ok) {
+      if (started.reason === 'busy' || started.reason === 'capacity') {
+        return reply.status(429).send({ error: 'provider_busy', providerId: auth.provider.id });
+      }
+      return reply.status(502).send({ error: started.reason });
+    }
+    const playlist = await hls.waitForPlaylist(started.session);
+    if (playlist === 'timeout') return reply.status(504).send({ error: 'hls_timeout' });
+    if (playlist === 'gone') {
+      return reply.status(503).send({ error: 'hls_unavailable' });
+    }
+    hls.touch(started.session);
+    return reply
+      .header('content-type', 'application/vnd.apple.mpegurl')
+      .header('cache-control', 'no-store')
+      .send(rewritePlaylist(playlist, req.query.token as string));
+  });
+
+  fastify.get<{ Querystring: { token?: string; n?: string } }>('/stream/hls/seg', async (req, reply) => {
+    const auth = authorize(req.query.token, 'live');
+    if (!auth) return reply.status(401).send({ error: 'invalid_token' });
+    if (!hls || !hls.available) return reply.status(503).send({ error: 'hls_unavailable' });
+    const name = req.query.n;
+    if (!isValidSegmentName(name)) return reply.status(400).send({ error: 'invalid_segment' });
+    const session = hls.find(auth.provider.id, auth.payload.sess, auth.payload.sid);
+    if (!session) return reply.status(404).send({ error: 'no_session' });
+    hls.touch(session);
+    const data = await hls.readFile(session, name);
+    if (!data) return reply.status(404).send({ error: 'segment_not_found' });
+    return reply.header('content-type', 'video/mp2t').header('cache-control', 'no-store').send(data);
   });
 }

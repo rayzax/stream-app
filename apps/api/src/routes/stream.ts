@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { issueStreamToken, type ConnectionTracker } from '@stream/proxy';
+import { issueStreamToken, type ConnectionTracker, type HlsSessionManager } from '@stream/proxy';
 import type { AppConfig } from '../config.js';
 
 async function homelabHealthy(homelabProxyUrl: string): Promise<boolean> {
@@ -11,11 +11,11 @@ async function homelabHealthy(homelabProxyUrl: string): Promise<boolean> {
   }
 }
 
-type TokenBody = { streamId: number; type: 'live' | 'series'; ext?: string };
+type TokenBody = { streamId: number; type: 'live' | 'series'; ext?: string; format?: unknown };
 
-export async function streamRoutes(fastify: FastifyInstance, config: AppConfig, tracker: ConnectionTracker): Promise<void> {
+export async function streamRoutes(fastify: FastifyInstance, config: AppConfig, tracker: ConnectionTracker, hls: HlsSessionManager): Promise<void> {
   fastify.post<{ Body: TokenBody }>('/api/stream-token', async (req: FastifyRequest<{ Body: TokenBody }>, reply) => {
-    const { streamId, type, ext } = req.body ?? {};
+    const { streamId, type, ext, format } = req.body ?? {};
     if (
       !Number.isSafeInteger(streamId) ||
       streamId <= 0 ||
@@ -23,6 +23,13 @@ export async function streamRoutes(fastify: FastifyInstance, config: AppConfig, 
       (ext !== undefined && (typeof ext !== 'string' || !/^[a-z0-9]{1,8}$/i.test(ext)))
     ) {
       return reply.status(400).send({ error: 'invalid_request' });
+    }
+    // Optional delivery format: only 'hls', only for live (AirPlay needs a native-playable URL).
+    if (format !== undefined && (format !== 'hls' || type !== 'live')) {
+      return reply.status(400).send({ error: 'invalid_request' });
+    }
+    if (format === 'hls' && !hls.available) {
+      return reply.status(503).send({ error: 'hls_unavailable' });
     }
 
     const providerId = req.user!.providerId;
@@ -51,7 +58,7 @@ export async function streamRoutes(fastify: FastifyInstance, config: AppConfig, 
       }
     }
 
-    const path = `/stream/${type}?token=${token}`;
+    const path = format === 'hls' ? `/stream/hls/live.m3u8?token=${token}` : `/stream/${type}?token=${token}`;
     return { url: `${baseUrl}${path}`, via, expiresInSeconds: 6 * 60 * 60 };
   });
 }

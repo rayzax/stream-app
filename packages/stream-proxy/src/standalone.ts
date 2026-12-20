@@ -2,7 +2,8 @@
 // this same proxy logic mounted inside apps/api instead (see apps/api/src/index.ts).
 import Fastify from 'fastify';
 import { streamProxyPlugin } from './proxy.js';
-import { ConnectionTracker } from './connectionTracker.js';
+import { ConnectionTracker, type LeaseTracker } from './connectionTracker.js';
+import { RemoteLeaseTracker } from './remoteLeaseTracker.js';
 import { parseProvidersFromEnv } from './providers.js';
 import { resolveUserAgent } from './xtreamUpstream.js';
 import { createHlsManager } from './hlsSessions.js';
@@ -37,14 +38,47 @@ const fastify = Fastify({
   },
 });
 
-fastify.get('/healthz', async () => ({ status: 'ok' }));
+const hmacKey = requireEnv('STREAM_TOKEN_HMAC_KEY');
 
-// Connection limits are per-process: this tracker knows nothing about
-// streams served by Cloud Run (see homelab/README.md).
+// Connection limits: with COORDINATOR_URL set (the normal setup) every slot is
+// claimed from the API's tracker, so Cloud Run and every homelab node share one
+// count per provider. Without it this node counts on its own and can push the
+// provider past its real limit while another path is also streaming.
+let tracker: LeaseTracker;
+let remote: RemoteLeaseTracker | null = null;
+const coordinatorUrl = process.env.COORDINATOR_URL?.trim();
+if (coordinatorUrl) {
+  try {
+    remote = new RemoteLeaseTracker({
+      coordinatorUrl,
+      hmacKey,
+      nodeId: requireEnv('NODE_ID'),
+      log: (m) => fastify.log.warn(m),
+    });
+  } catch (err) {
+    console.error((err as Error).message);
+    process.exit(1);
+  }
+  remote.start();
+  fastify.addHook('onClose', async () => remote?.stop());
+  tracker = remote;
+} else {
+  fastify.log.warn('COORDINATOR_URL is not set: connection limits are counted by this node alone');
+  tracker = new ConnectionTracker();
+}
+
+// The API health-checks this before sending a viewer here. Unhealthy while the
+// coordinator is unreachable, so viewers go to the next node or to Cloud Run
+// instead of getting coordinator_unavailable errors.
+fastify.get('/healthz', async (_req, reply) => {
+  if (remote && !remote.coordinatorReachable) return reply.status(503).send({ status: 'coordinator_unreachable' });
+  return { status: 'ok' };
+});
+
 await fastify.register(streamProxyPlugin, {
   providers,
-  hmacKey: requireEnv('STREAM_TOKEN_HMAC_KEY'),
-  tracker: new ConnectionTracker(),
+  hmacKey,
+  tracker,
   userAgent: resolveUserAgent(process.env),
   hls: await createHlsManager(providers, (m) => fastify.log.warn(m)),
 });

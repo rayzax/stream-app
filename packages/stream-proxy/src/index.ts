@@ -5,7 +5,8 @@ export type { StreamProxyOptions } from './proxy.js';
 export type { XtreamCreds } from './xtreamUpstream.js';
 export type { ProxyProvider } from './proxy.js';
 export { ConnectionTracker } from './connectionTracker.js';
-export type { Lease } from './connectionTracker.js';
+export type { Lease, LeaseTracker, RemoteLeaseReport } from './connectionTracker.js';
+export { RemoteLeaseTracker, CoordinatorUnavailableError, deriveLeaseAuthToken, checkLeaseAuth, NODE_ID_PATTERN } from './remoteLeaseTracker.js';
 export {
   LEGACY_PROVIDER_ID,
   parseProviderList,

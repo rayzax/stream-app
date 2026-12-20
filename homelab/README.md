@@ -46,17 +46,31 @@ The proxy reads `XTREAM_PROVIDERS` (the same JSON array as the `xtream-providers
 secret; tokens carry the provider id, so it must list the same ids) and falls
 back to the legacy `XTREAM_SERVER/USERNAME/PASSWORD` as provider `primary`.
 
-## Known limitation
+## Running more than one node (failover)
 
-**Connection limits are per process.** This proxy has its own in-memory
-connection tracker and knows nothing about streams served by Cloud Run (and
-vice versa). If both run against the same provider account, each enforces
-`maxConnections` independently, so total capacity can be double-counted and
-exceed the provider's real limit. Prefer one path per provider at a time.
+Run the same compose stack on each Proxmox host, each with its own public
+hostname and its own `NODE_ID` (e.g. `lab2`, `lab`), and the same
+`XTREAM_PROVIDERS`, `STREAM_TOKEN_HMAC_KEY` and `COORDINATOR_URL`. Then list
+them in priority order in `homelab_proxy_url`:
 
+```
+homelab_proxy_url = "https://lab2-proxy.example,https://lab-proxy.example"
+```
 
-The "one active upstream stream per session" enforcement (to respect your
-provider's concurrent-connection limit) is in-memory per proxy process. It's
-reliable here because this container is a single instance by design. If you
-ever scale this to multiple replicas, that guarantee breaks down — don't do
-that without adding a shared store (Redis, etc.).
+For every stream the API health-checks all nodes in parallel and uses the
+first healthy one, falling back to Cloud Run when none is.
+
+## Connection limits
+
+With `COORDINATOR_URL` set, this proxy doesn't count connections itself: it
+claims each slot from the API's tracker over HTTPS, heartbeats it every 5s,
+and tears down any stream the API revokes. Cloud Run and every node
+therefore share one count per provider. Details and failure behaviour are in
+the main README ("Known limitations") and the threat model.
+
+`/healthz` answers 503 while the API is unreachable, so the API stops
+sending viewers here until it can coordinate again. (Docker will also mark
+the container unhealthy then; it is not restarted.)
+
+Without `COORDINATOR_URL` the proxy falls back to counting on its own and
+logs a warning at startup. Don't run it that way alongside other paths.

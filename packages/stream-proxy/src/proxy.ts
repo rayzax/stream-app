@@ -1,7 +1,7 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { verifyStreamToken, type StreamTokenPayload, type StreamType } from './tokens.js';
 import { liveUpstreamUrl, seriesUpstreamUrl, DEFAULT_USER_AGENT, type XtreamCreds } from './xtreamUpstream.js';
-import { ConnectionTracker, type Lease } from './connectionTracker.js';
+import type { Lease, LeaseTracker } from './connectionTracker.js';
 import { LEGACY_PROVIDER_ID } from './providers.js';
 import { isValidSegmentName, rewritePlaylist, type HlsSessionManager } from './hlsSessions.js';
 
@@ -13,8 +13,11 @@ export interface ProxyProvider extends XtreamCreds {
 export interface StreamProxyOptions {
   providers: ProxyProvider[];
   hmacKey: string;
-  /** Shared with the API's /api/stream-token so both see the same counts. */
-  tracker: ConnectionTracker;
+  /**
+   * On Cloud Run: the API's own ConnectionTracker, shared with /api/stream-token.
+   * On a homelab node: a RemoteLeaseTracker that asks that same tracker over HTTPS.
+   */
+  tracker: LeaseTracker;
   /** Sent on every upstream request (default: VLC-style UA). */
   userAgent?: string;
   /** Live-HLS (AirPlay) session manager; routes answer 503 hls_unavailable without it. */
@@ -56,16 +59,33 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
   }
 
   // Acquire a connection slot; replies 429 (and returns null) when the
-  // provider is at capacity. The lease is released on EVERY exit path: the
-  // response closing (client abort, completion, upstream stream error) is
-  // covered by reply.raw 'close'; failures before streaming release directly.
-  function claim(req: FastifyRequest, reply: FastifyReply, provider: ProxyProvider, sess: string, key: string): Lease | null {
-    const lease = tracker.acquire(provider.id, sess, key, provider.maxConnections);
+  // provider is at capacity, 503 when the lease coordinator is unreachable.
+  // The lease is released on EVERY exit path: the response closing (client
+  // abort, completion, upstream stream error) is covered by reply.raw
+  // 'close' — watched from before the (possibly remote) acquire, so a client
+  // that leaves while it is pending can't leak the slot; failures before
+  // streaming release directly.
+  async function claim(reply: FastifyReply, provider: ProxyProvider, sess: string, key: string): Promise<Lease | null> {
+    let closed = false;
+    let lease: Lease | null = null;
+    reply.raw.once('close', () => {
+      closed = true;
+      lease?.release();
+    });
+    try {
+      lease = await tracker.acquire(provider.id, sess, key, provider.maxConnections);
+    } catch {
+      reply.status(503).send({ error: 'coordinator_unavailable' });
+      return null;
+    }
     if (!lease) {
       reply.status(429).send({ error: 'provider_busy', providerId: provider.id });
       return null;
     }
-    reply.raw.once('close', () => lease.release());
+    if (closed) {
+      lease.release();
+      return null;
+    }
     return lease;
   }
 
@@ -76,7 +96,7 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
     const auth = authorize(req.query.token, 'live');
     if (!auth) return reply.status(401).send({ error: 'invalid_token' });
     const { sid, sess } = auth.payload;
-    const lease = claim(req, reply, auth.provider, sess, `live:${sid}`);
+    const lease = await claim(reply, auth.provider, sess, `live:${sid}`);
     if (!lease) return reply;
 
     let upstreamRes: Response;
@@ -98,7 +118,7 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
     const auth = authorize(req.query.token, 'series');
     if (!auth) return reply.status(401).send({ error: 'invalid_token' });
     const { sid, ext, sess } = auth.payload;
-    const lease = claim(req, reply, auth.provider, sess, `series:${sid}`);
+    const lease = await claim(reply, auth.provider, sess, `series:${sid}`);
     if (!lease) return reply;
 
     let upstreamRes: Response;
@@ -145,6 +165,7 @@ export async function streamProxyPlugin(fastify: FastifyInstance, opts: StreamPr
       if (started.reason === 'busy' || started.reason === 'capacity') {
         return reply.status(429).send({ error: 'provider_busy', providerId: auth.provider.id });
       }
+      if (started.reason === 'coordinator_unavailable') return reply.status(503).send({ error: started.reason });
       return reply.status(502).send({ error: started.reason });
     }
     const playlist = await hls.waitForPlaylist(started.session);

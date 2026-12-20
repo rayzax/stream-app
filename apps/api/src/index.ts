@@ -12,6 +12,7 @@ import { streamRoutes } from './routes/stream.js';
 import { adminRoutes } from './routes/admin.js';
 import { watchHistoryRoutes } from './routes/watchHistory.js';
 import { providerRoutes } from './routes/providers.js';
+import { leaseRoutes } from './routes/leases.js';
 import { ProviderRegistry } from './services/providerRegistry.js';
 import { UserStore } from './services/users.js';
 import { GameMappingStore } from './services/gameMappings.js';
@@ -41,7 +42,8 @@ fastify.get('/healthz', async () => ({ status: 'ok' }));
 const users = new UserStore();
 const mappings = new GameMappingStore();
 const watchHistory = new WatchHistoryStore();
-// One tracker shared by the token-issuing API and the in-process proxy so both see the same counts.
+// The one connection count per provider for the whole deployment: shared by the
+// token-issuing API, the in-process proxy, and (via /api/lease/*) homelab nodes.
 const tracker = new ConnectionTracker();
 // ffmpeg is detected once; HLS routes answer 503 hls_unavailable without it.
 const hls = await createHlsManager(config.providers, (m) => fastify.log.warn(m));
@@ -49,6 +51,9 @@ const registry = new ProviderRegistry(config, mappings);
 
 // --- Auth (public: /api/login, /api/logout) ---------------------------------
 await authRoutes(fastify, config, users);
+
+// --- Lease coordinator for homelab proxy nodes (own bearer auth, not session-gated) ---
+if (config.streamMode === 'homelab') await leaseRoutes(fastify, config, tracker);
 
 // --- Session-gated API routes -----------------------------------------------
 await fastify.register(async (instance) => {
@@ -95,7 +100,7 @@ fastify.setNotFoundHandler(async (req, reply) => {
 // --- slow/large upstream fetch never delays Cloud Run's startup probe. -----
 try {
   await fastify.listen({ port: config.port, host: config.host });
-  fastify.log.info(`Stream API listening on http://${config.host}:${config.port} (mode: ${config.streamMode})`);
+  fastify.log.info(`Stream API listening on http://${config.host}:${config.port} (mode: ${config.streamMode}, homelab nodes: ${config.homelabProxyUrls.length})`);
 } catch (err) {
   fastify.log.error(err);
   process.exit(1);

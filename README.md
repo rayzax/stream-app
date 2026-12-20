@@ -102,17 +102,19 @@ docker compose up --build
 
 ## Switching to homelab streaming mode
 
-See `homelab/README.md` for the full setup. Once your homelab proxy is
-running and reachable over HTTPS, it's a single variable change:
+See `homelab/README.md` for the full setup. Once your homelab proxy node(s)
+are running and reachable over HTTPS, it's a single variable change. List
+nodes in priority order, comma-separated:
 
 ```
-terraform apply -var="stream_mode=homelab" -var="homelab_proxy_url=https://your-homelab-proxy"
+terraform apply -var="stream_mode=homelab" -var="homelab_proxy_url=https://lab2-proxy,https://lab-proxy"
 ```
 
 (or set the `STREAM_MODE` / `HOMELAB_PROXY_URL` GitHub Actions variables and
-redeploy). The player shows "Streaming via Homelab" when active, and falls
-back to "Streaming via Cloud" automatically if your homelab proxy's health
-check fails.
+redeploy). For every stream the API health-checks all nodes at once and
+sends the viewer to the first healthy one; if none is healthy the player
+falls back to Cloud Run ("Streaming via Cloud"). Connection limits hold
+across all of them: see "Connection limits" under Known limitations.
 
 ## Managing users
 
@@ -164,15 +166,21 @@ for curl/python UAs. Threat model: `docs/security/multi-provider-threat-model.md
   why Cloud Run's `max_instance_count` is pinned to 1 — reliable
   enforcement needs a single instance. Don't raise it without adding a
   shared store (e.g. moving these into Firestore/Redis) first.
-- **Connection limits are account-wide per provider, but in-memory**: each
-  provider has a `maxConnections` cap (from the `xtream-providers` secret)
-  enforced across ALL app users by an in-process tracker (one active stream
-  per session; a user switching channels replaces their own). Over-limit
-  requests get HTTP 429 `provider_busy`. Because the counters live in
-  memory, Cloud Run `max_instance_count` must stay 1, and the homelab proxy
-  keeps its own separate counters — running both against the same provider
-  can exceed its real limit. Scale-to-zero resets counts (streams are gone
-  too, so that is consistent).
+- **Connection limits are account-wide per provider, counted in one place**:
+  each provider has a `maxConnections` cap (from the `xtream-providers`
+  secret) enforced across ALL app users and ALL serving paths (one active
+  stream per session; a user switching channels replaces their own).
+  Over-limit requests get HTTP 429 `provider_busy`. The count lives in the
+  API process (`ConnectionTracker`), so Cloud Run `max_instance_count` must
+  stay 1. Homelab nodes don't count on their own: they claim each slot from
+  the API (`/api/lease/*`, bearer token derived from the stream-token HMAC
+  key) and heartbeat it every 5s. A node that stops heartbeating (crash,
+  network loss) has its slots freed after 20s. If the API restarts, nodes
+  re-register their running streams on the next heartbeat. A session that
+  moves to another path (e.g. failover from lab2 to Cloud Run) gets its old
+  stream torn down within one heartbeat, so the provider can briefly see one
+  extra connection for up to ~5s. If a node can't reach the API it refuses
+  new streams and reports unhealthy, so the API routes viewers elsewhere.
 - **Memory**: each provider keeps its own filtered catalog in memory
   (refreshed one provider at a time). The 4Gi container is sized for two
   large catalogs; adding more providers needs a re-check.

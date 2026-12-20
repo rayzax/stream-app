@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { streamProxyPlugin } from './proxy.js';
-import { ConnectionTracker } from './connectionTracker.js';
+import { ConnectionTracker, type Lease, type LeaseTracker } from './connectionTracker.js';
 import { issueStreamToken } from './tokens.js';
 
 const KEY = 'k';
@@ -15,7 +15,7 @@ after(async () => {
 
 const seenUa: Array<string | undefined> = [];
 
-async function setup(mode: 'endless' | 'error' = 'endless') {
+async function setup(mode: 'endless' | 'error' = 'endless', trackerOverride?: LeaseTracker) {
   const upstream = http.createServer((req, res) => {
     seenUa.push(req.headers['user-agent']);
     if (mode === 'error') {
@@ -37,7 +37,7 @@ async function setup(mode: 'endless' | 'error' = 'endless') {
       { id: 'elite', maxConnections: 2, server: up, username: 'u', password: 'p' },
     ],
     hmacKey: KEY,
-    tracker,
+    tracker: trackerOverride ?? tracker,
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
@@ -122,4 +122,39 @@ test('sends an explicit User-Agent upstream', async () => {
   assert.equal(seenUa[seenUa.length - 1], 'VLC/3.0.20 LibVLC/3.0.20');
   c.destroy();
   await waitFor(() => tracker.activeCount('elite') === 0);
+});
+
+test('503 coordinator_unavailable when the remote tracker cannot reach the API', async () => {
+  const { base } = await setup('endless', {
+    acquire: async () => {
+      throw new Error('down');
+    },
+  });
+  const r = await open(`${base}/stream/live?token=${tok({ sess: 's1', p: 'elite' })}`);
+  assert.equal(r.status, 503);
+  r.destroy();
+});
+
+test('a client that leaves while a remote acquire is pending does not leak the lease', async () => {
+  let resolveAcquire!: (l: Lease) => void;
+  let released = false;
+  const controller = new AbortController();
+  const { base } = await setup('endless', {
+    acquire: () =>
+      new Promise<Lease>((r) => {
+        resolveAcquire = r;
+      }),
+  });
+  const req = http.get(`${base}/stream/live?token=${tok({ sess: 's1', p: 'elite' })}`);
+  req.on('error', () => {});
+  await waitFor(() => resolveAcquire !== undefined);
+  req.destroy();
+  await new Promise((r) => setTimeout(r, 50));
+  resolveAcquire({
+    signal: controller.signal,
+    release: () => {
+      released = true;
+    },
+  });
+  await waitFor(() => released);
 });

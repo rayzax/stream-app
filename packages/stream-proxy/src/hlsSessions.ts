@@ -13,7 +13,7 @@ import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
-import type { ConnectionTracker, Lease } from './connectionTracker.js';
+import type { Lease, LeaseTracker } from './connectionTracker.js';
 
 export const HLS_PLAYLIST_NAME = 'live.m3u8';
 /** ffmpeg's own naming (`-hls_segment_filename seg%d.ts`). Anything else is rejected. */
@@ -96,7 +96,7 @@ export function detectFfmpeg(): Promise<boolean> {
   });
 }
 
-export type HlsStartFailure = 'busy' | 'capacity' | 'upstream_unreachable' | 'upstream_error';
+export type HlsStartFailure = 'busy' | 'capacity' | 'coordinator_unavailable' | 'upstream_unreachable' | 'upstream_error';
 export type HlsStartResult = { ok: true; session: HlsSession } | { ok: false; reason: HlsStartFailure };
 
 export interface HlsStartParams {
@@ -104,7 +104,7 @@ export interface HlsStartParams {
   sess: string;
   sid: string;
   maxConnections: number;
-  tracker: ConnectionTracker;
+  tracker: LeaseTracker;
   /** Opens the upstream TS exactly like /stream/live does. Receives the lease's abort signal. */
   openUpstream: (signal: AbortSignal) => Promise<Response>;
 }
@@ -203,7 +203,12 @@ export class HlsSessionManager {
     // Runs synchronously before this request is registered in `pending`, so pending counts only OTHER starts.
     if (this.bySess.size + this.pending.size >= this.maxSessions) return { ok: false, reason: 'capacity' };
 
-    const lease = p.tracker.acquire(p.providerId, p.sess, `hls:${p.sid}`, p.maxConnections);
+    let lease: Lease | null;
+    try {
+      lease = await p.tracker.acquire(p.providerId, p.sess, `hls:${p.sid}`, p.maxConnections);
+    } catch {
+      return { ok: false, reason: 'coordinator_unavailable' };
+    }
     if (!lease) return { ok: false, reason: 'busy' };
 
     let res: Response;

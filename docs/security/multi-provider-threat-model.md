@@ -95,3 +95,22 @@ HLS routes accept the existing `t:'live'` token rather than a new `t:'hls'`. It 
 6. **Zombie processes / leaked leases**: teardown (idle, ffmpeg exit/error, upstream end, superseded lease, shutdown) is one idempotent path that destroys the pipes, SIGKILLs ffmpeg, releases the lease (aborting the upstream fetch) and removes the dir. Another stream by the same session aborts the HLS lease through ConnectionTracker, which tears the session down. The Fastify `onClose` hook, a process `exit` handler and SIGTERM/SIGINT handlers kill all children. Residual: SIGKILL of the Node process itself cannot run handlers; ffmpeg then exits on stdin EOF.
 7. **Supply chain**: ffmpeg is installed in the runtime image from Debian's signed apt repo only (no curl|sh, no third-party static binaries). It parses untrusted provider bytes (remux only, no filters), so keep the base image updated for ffmpeg CVEs. The process runs as the container user with no credentials in its environment.
 8. **Availability fallback**: without ffmpeg (or if it fails) the routes return 503 `hls_unavailable` and the client falls back to mpegts.js (no AirPlay for live).
+
+## Homelab failover and shared connection leases
+
+Scope: `POST /api/lease/{acquire,heartbeat,release}` on the API (apps/api `routes/leases.ts`, registered only when `STREAM_MODE=homelab`), `RemoteLeaseTracker` on homelab nodes, and the multi-node `HOMELAB_PROXY_URL(S)` failover in `/api/stream-token`.
+
+### New assets
+| Asset | Where | Impact if exposed |
+|---|---|---|
+| Lease bearer token | Derived on both sides: `HMAC-SHA256(stream-token-hmac-key, "syvstrm/lease-coordinator/v1")`; never stored | Someone could take or release provider slots (denial of service on streaming); no video, credentials or user data |
+| Lease state (node id, lease id, provider id, app session id, stream key) | API process memory | Reveals which session watches which stream id to whoever can read API memory |
+
+### Threats and mitigations
+1. **Unauthenticated callers holding all slots**: every lease route requires the bearer token (constant-time compare, 401 otherwise). It's derived under its own label, so a stream token can't be used as it and it can't verify or mint stream tokens. Nodes already hold the HMAC key, so nothing new is distributed. Rotating `stream-token-hmac-key` rotates it too.
+2. **Forged or malformed lease data**: node ids must match `^[a-z0-9][a-z0-9-]{0,31}$`, lease ids are UUIDs, provider ids must be configured ones, keys match `^[a-z]{1,8}:[0-9]{1,12}$`, session ids are at most 128 chars, and a heartbeat carries at most 64 leases. Capacity (`maxConnections`) comes from the API's own config, never from the request. A node can't confirm or release another node's lease.
+3. **A crashed or partitioned node pinning slots forever**: remote leases expire 20s after their last heartbeat. Released or superseded lease ids are tombstoned for 10 min so a late heartbeat can't revive them.
+4. **API restart losing the count while nodes keep streaming**: the next heartbeat re-adopts unknown leases, even over capacity (the connections exist, so they must be counted; new streams are refused until there's room again).
+5. **Exceeding the provider limit during failover**: a session's new stream on any path supersedes its old one. Local leases abort at once; remote ones are revoked on the node's next heartbeat (≤5s). Residual: up to ~5s with one extra upstream connection per moving session.
+6. **Coordinator unreachable**: nodes refuse new streams (503 `coordinator_unavailable`) instead of streaming uncounted, and `/healthz` returns 503 so the API routes around them. Streams already admitted keep playing. When the API is down, no stream tokens can be issued anyway.
+7. **Downgrade to plaintext**: homelab node URLs must be `https` (config rejects anything else), since viewers load them from an HTTPS page and the lease token travels to the coordinator URL configured on the node. Set `COORDINATOR_URL` to the HTTPS app domain.

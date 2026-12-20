@@ -2,13 +2,29 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { issueStreamToken, type ConnectionTracker, type HlsSessionManager } from '@stream/proxy';
 import type { AppConfig } from '../config.js';
 
-async function homelabHealthy(homelabProxyUrl: string): Promise<boolean> {
+async function homelabHealthy(baseUrl: string): Promise<boolean> {
   try {
-    const res = await fetch(`${homelabProxyUrl.replace(/\/+$/, '')}/healthz`, { signal: AbortSignal.timeout(2_000) });
+    const res = await fetch(`${baseUrl}/healthz`, { signal: AbortSignal.timeout(2_000) });
+    void res.body?.cancel().catch(() => {});
     return res.ok;
   } catch {
     return false;
   }
+}
+
+/**
+ * The first healthy homelab node in priority order, or null (use Cloud Run).
+ * All nodes are checked at once so a dead primary costs one 2s timeout, not
+ * one per node. Connection limits don't depend on this choice: every node
+ * claims its slots from this API's tracker.
+ */
+export async function pickHomelabNode(urls: string[], isHealthy = homelabHealthy): Promise<string | null> {
+  if (urls.length === 0) return null;
+  const checks = urls.map((u) => isHealthy(u));
+  for (let i = 0; i < urls.length; i++) {
+    if (await checks[i]) return urls[i];
+  }
+  return null;
 }
 
 type TokenBody = { streamId: number; type: 'live' | 'series'; ext?: string; format?: unknown };
@@ -49,16 +65,16 @@ export async function streamRoutes(fastify: FastifyInstance, config: AppConfig, 
       config.streamTokenHmacKey,
     );
 
-    let via: 'homelab' | 'cloud' = 'cloud';
-    let baseUrl = '';
-    if (config.streamMode === 'homelab' && config.homelabProxyUrl) {
-      if (await homelabHealthy(config.homelabProxyUrl)) {
-        via = 'homelab';
-        baseUrl = config.homelabProxyUrl.replace(/\/+$/, '');
-      }
-    }
+    const node = config.streamMode === 'homelab' ? await pickHomelabNode(config.homelabProxyUrls) : null;
+    const baseUrl = node ?? '';
 
     const path = format === 'hls' ? `/stream/hls/live.m3u8?token=${token}` : `/stream/${type}?token=${token}`;
-    return { url: `${baseUrl}${path}`, via, expiresInSeconds: 6 * 60 * 60 };
+    return {
+      url: `${baseUrl}${path}`,
+      via: node ? 'homelab' : 'cloud',
+      // Which node serves it, for troubleshooting failover (the player ignores it).
+      ...(node ? { node: new URL(node).hostname } : {}),
+      expiresInSeconds: 6 * 60 * 60,
+    };
   });
 }

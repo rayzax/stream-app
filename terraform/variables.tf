@@ -37,7 +37,7 @@ variable "stream_mode" {
 }
 
 variable "homelab_proxy_url" {
-  description = "Base URL of the homelab stream proxy (used when stream_mode = \"homelab\"). Empty disables homelab mode regardless of stream_mode."
+  description = "Comma-separated https base URLs of the homelab stream proxy nodes, in priority order (used when stream_mode = \"homelab\"; the first healthy node serves each stream, Cloud Run is the last fallback). Empty disables homelab mode regardless of stream_mode."
   type        = string
   default     = ""
 }

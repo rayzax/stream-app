@@ -65,6 +65,28 @@ function parseSeriesExcludePatterns(): RegExp[] {
   return patterns.map((p) => new RegExp(p, 'i'));
 }
 
+/**
+ * HOMELAB_PROXY_URLS (or the older HOMELAB_PROXY_URL): comma-separated base
+ * URLs in priority order, e.g. "https://lab2.example,https://lab.example".
+ */
+export function parseHomelabProxyUrls(env: Record<string, string | undefined>): string[] {
+  const raw = env.HOMELAB_PROXY_URLS ?? env.HOMELAB_PROXY_URL ?? '';
+  const urls = raw.split(',').map((u) => u.trim().replace(/\/+$/, '')).filter(Boolean);
+  for (const u of urls) {
+    let parsed: URL;
+    try {
+      parsed = new URL(u);
+    } catch {
+      throw new Error('HOMELAB_PROXY_URLS contains an invalid URL');
+    }
+    // Viewers load these from an HTTPS page: plain http would be blocked as mixed content.
+    if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost') {
+      throw new Error('HOMELAB_PROXY_URLS entries must use https');
+    }
+  }
+  return [...new Set(urls)];
+}
+
 export interface AppConfig {
   port: number;
   host: string;
@@ -78,7 +100,8 @@ export interface AppConfig {
   cacheBucket: string;
   gcpProjectId: string;
   streamMode: 'cloudrun' | 'homelab';
-  homelabProxyUrl: string;
+  /** Homelab proxy base URLs in priority order (first healthy one wins). Empty = Cloud Run only. */
+  homelabProxyUrls: string[];
   usFilterPatterns: RegExp[];
   seriesExcludePatterns: RegExp[];
   catalogRefreshMs: number;
@@ -113,7 +136,7 @@ export function loadConfig(): AppConfig {
     cacheBucket: process.env.CACHE_BUCKET ?? '',
     gcpProjectId: process.env.GCP_PROJECT_ID ?? '',
     streamMode,
-    homelabProxyUrl: process.env.HOMELAB_PROXY_URL ?? '',
+    homelabProxyUrls: parseHomelabProxyUrls(process.env),
     usFilterPatterns: parseUsFilterPatterns(),
     seriesExcludePatterns: parseSeriesExcludePatterns(),
     catalogRefreshMs: Number(process.env.CATALOG_REFRESH_MS ?? 20 * 60 * 1000),

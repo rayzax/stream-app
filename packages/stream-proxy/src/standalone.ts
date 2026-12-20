@@ -7,6 +7,7 @@ import { RemoteLeaseTracker } from './remoteLeaseTracker.js';
 import { parseProvidersFromEnv } from './providers.js';
 import { resolveUserAgent } from './xtreamUpstream.js';
 import { createHlsManager } from './hlsSessions.js';
+import { assertSigningKey } from './tokens.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -38,7 +39,13 @@ const fastify = Fastify({
   },
 });
 
-const hmacKey = requireEnv('STREAM_TOKEN_HMAC_KEY');
+let hmacKey: string;
+try {
+  hmacKey = assertSigningKey('STREAM_TOKEN_HMAC_KEY', process.env.STREAM_TOKEN_HMAC_KEY);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
+}
 
 // Connection limits: with COORDINATOR_URL set (the normal setup) every slot is
 // claimed from the API's tracker, so Cloud Run and every homelab node share one

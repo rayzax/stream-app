@@ -70,3 +70,17 @@ export function verifyStreamToken(token: string, hmacKey: string): VerifyResult 
 
   return { ok: true, payload };
 }
+
+/**
+ * Throws unless a signing key looks like real key material. Guards against
+ * deploying with a bootstrap placeholder (this happened: the secrets were
+ * created with a placeholder value and the generated keys were never added)
+ * or a short hand-typed value. The message never includes the value.
+ */
+export function assertSigningKey(name: string, value: string | undefined): string {
+  if (!value) throw new Error(`Missing required env var: ${name}`);
+  if (value.length < 32 || /placeholder|changeme|pending/i.test(value)) {
+    throw new Error(`${name} is not a real key (placeholder or under 32 chars): generate one with scripts/setup-secrets.sh`);
+  }
+  return value;
+}

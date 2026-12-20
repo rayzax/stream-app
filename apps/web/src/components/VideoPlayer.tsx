@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type mpegts from 'mpegts.js';
 import { PlayIcon, PauseIcon, VolumeIcon, PipIcon, FullscreenIcon, AirPlayIcon } from './icons';
+import StreamLoading from './StreamLoading';
 
 export interface VideoPlayerProps {
   src: string;
@@ -9,6 +10,8 @@ export interface VideoPlayerProps {
   /** `src` is a server-side HLS playlist (live, for AirPlay): play it with a native <video src>, not mpegts.js. */
   hls?: boolean;
   providerName?: string;
+  /** Channel/title artwork shown while the stream loads. */
+  logo?: string;
   /** Called when playback fails to start; `status` is the proxy's HTTP status when known (e.g. 429). */
   onPlaybackError?: (status?: number) => void;
 }
@@ -40,7 +43,7 @@ function isIos(): boolean {
   return /iPad|iPhone|iPod/.test(navigator.userAgent) && !('MSStream' in window);
 }
 
-export default function VideoPlayer({ src, isLive, hls, via, providerName, onPlaybackError }: VideoPlayerProps) {
+export default function VideoPlayer({ src, isLive, hls, via, providerName, logo, onPlaybackError }: VideoPlayerProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const errRef = useRef(onPlaybackError);
   errRef.current = onPlaybackError;
@@ -53,6 +56,15 @@ export default function VideoPlayer({ src, isLive, hls, via, providerName, onPla
   const [onTv, setOnTv] = useState(false);
   const [useRemote, setUseRemote] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  // First frame not yet shown since play was tapped (or the source changed).
+  const [awaitingFirstFrame, setAwaitingFirstFrame] = useState(true);
+  // Playback stalled waiting for data after it had started.
+  const [stalled, setStalled] = useState(false);
+
+  useEffect(() => {
+    setAwaitingFirstFrame(true);
+    setStalled(false);
+  }, [src]);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function scheduleHide() {
@@ -255,8 +267,24 @@ export default function VideoPlayer({ src, isLive, hls, via, providerName, onPla
             .catch(() => errRef.current?.());
         }}
         onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onPause={() => {
+          setPlaying(false);
+          setStalled(false);
+        }}
+        onPlaying={() => {
+          setAwaitingFirstFrame(false);
+          setStalled(false);
+        }}
+        onWaiting={() => setStalled(true)}
       />
+      {started && !onTv && (awaitingFirstFrame || stalled) && (
+        <StreamLoading
+          label={awaitingFirstFrame ? (isLive ? 'Tuning in' : 'Loading') : 'Buffering'}
+          logo={awaitingFirstFrame ? logo : undefined}
+          delayed={!awaitingFirstFrame}
+          aboveControls={controlsVisible}
+        />
+      )}
       {onTv && (
         <div className="airplay-badge" role="status">
           <AirPlayIcon width={28} height={28} />

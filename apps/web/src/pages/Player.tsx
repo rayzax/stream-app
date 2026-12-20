@@ -4,6 +4,7 @@ import { LazyMotion, domAnimation, MotionConfig } from 'motion/react';
 import { getSports, getStreamToken, HlsUnavailableError, ProviderBusyError, recordWatch, type SportsEntry } from '../lib/api';
 import { useProviders } from '../lib/ProviderContext';
 import { toast } from 'sonner';
+import StreamLoading from '../components/StreamLoading';
 import VideoPlayer, { canPlayNativeHls } from '../components/VideoPlayer';
 import { BackIcon } from '../components/icons';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '../components/ui/drawer';
@@ -190,9 +191,11 @@ export default function Player() {
                     </div>
                   </div>
                 ) : token ? (
-                  <VideoPlayer src={token.url} isLive={type === 'live'} hls={token.hls} via={token.via} providerName={selectedName} onPlaybackError={onPlaybackError} />
+                  <VideoPlayer src={token.url} isLive={type === 'live'} hls={token.hls} via={token.via} providerName={selectedName} logo={logo} onPlaybackError={onPlaybackError} />
                 ) : (
-                  <div className="video-wrap" />
+                  <div className="video-wrap">
+                    <StreamLoading label="Connecting" logo={logo} />
+                  </div>
                 )}
               </div>
               <div className="player-info">

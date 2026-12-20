@@ -477,3 +477,57 @@ test.describe('desktop 1280', () => {
     await expect.poll(() => st.puts).toEqual(['elite']);
   });
 });
+
+test.describe('player loading indicator', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const LOGO = logo('CNN');
+
+  test('shows "Connecting" with the channel logo while the stream link is fetched', async ({ page }) => {
+    await mockApi(page);
+    // Hold the token request so the pre-player state is observable.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route('**/api/stream-token', async (route) => {
+      await held;
+      await route.fallback();
+    });
+    await page.goto(`/player/live/101?logo=${encodeURIComponent(LOGO)}`);
+    const loading = page.locator('.video-wrap .stream-loading');
+    await expect(loading).toBeVisible();
+    await expect(loading).toHaveText(/Connecting/);
+    await expect(loading.locator('img')).toHaveAttribute('src', LOGO);
+    await shot(page, 'player-connecting-390x844', false);
+    release();
+    await expect(page.getByRole('button', { name: 'Play' })).toBeVisible();
+    await expect(loading).toHaveCount(0);
+  });
+
+  test('shows "Tuning in" after tapping play until the first frame', async ({ page }) => {
+    await mockApi(page);
+    await page.route('**/mock/**', () => {}); // stream never delivers a frame
+    await page.goto(`/player/live/101?logo=${encodeURIComponent(LOGO)}`);
+    await page.getByRole('button', { name: 'Play' }).click();
+    const loading = page.locator('.video-wrap .stream-loading');
+    await expect(loading).toBeVisible();
+    await expect(loading).toHaveText(/Tuning in/);
+    await shot(page, 'player-tuning-in-390x844', false);
+    // Controls stay usable on top of the overlay.
+    await expect(page.getByRole('button', { name: 'Fullscreen' })).toBeVisible();
+  });
+
+  test('a stall after playback started shows a delayed "Buffering"', async ({ page }) => {
+    await mockApi(page);
+    await page.route('**/mock/**', () => {});
+    await page.goto('/player/live/101');
+    await page.getByRole('button', { name: 'Play' }).click();
+    const video = page.locator('video');
+    await video.dispatchEvent('playing');
+    await expect(page.locator('.stream-loading')).toHaveCount(0);
+    await video.dispatchEvent('waiting');
+    const loading = page.locator('.stream-loading.is-delayed');
+    await expect(loading).toHaveText(/Buffering/);
+    await expect(loading).toHaveCSS('opacity', '1');
+    await video.dispatchEvent('playing');
+    await expect(page.locator('.stream-loading')).toHaveCount(0);
+  });
+});

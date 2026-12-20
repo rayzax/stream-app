@@ -14,7 +14,7 @@ terraform/backend.hcl
 terraform/tfplan
 *.tfplan
 homelab/.env
-homelab/tailscale-state/
+homelab/tailscale/state/
 *.log
 .DS_Store
 *.tsbuildinfo

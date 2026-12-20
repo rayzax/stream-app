@@ -29,7 +29,6 @@ services:
     image: tailscale/tailscale:stable
     profiles: [tailscale]
     restart: unless-stopped
-    hostname: ${TS_HOSTNAME:-syvstrm-proxy}
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_HOSTNAME: ${TS_HOSTNAME:-syvstrm-proxy}

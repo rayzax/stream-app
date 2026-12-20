@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { issueStreamToken, verifyStreamToken } from './tokens.js';
+import { issueStreamToken, verifyStreamToken, assertSigningKey } from './tokens.js';
 
 const KEY = 'test-key';
 
@@ -32,4 +32,12 @@ test('wrong key and expired tokens are rejected', () => {
   assert.equal(verifyStreamToken(tok, 'other').ok, false);
   const expired = issueStreamToken({ sid: '1', t: 'live', sess: 'u1' }, KEY, -10);
   assert.equal(verifyStreamToken(expired, KEY).ok, false);
+});
+
+test('assertSigningKey rejects placeholders and short keys without echoing them', () => {
+  assert.throws(() => assertSigningKey('K', undefined), /Missing/);
+  assert.throws(() => assertSigningKey('K', 'placeholder-pending-setup-secrets-sh'), (e: Error) => !e.message.includes('placeholder-pending'));
+  assert.throws(() => assertSigningKey('K', 'short'), /not a real key/);
+  const real = 'A'.repeat(10) + 'b9+/xQ2mZr7Lp0sT4vW8yN1cE5hK3jU6=';
+  assert.equal(assertSigningKey('K', real), real);
 });

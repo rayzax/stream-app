@@ -1,4 +1,4 @@
-import { parseProvidersFromEnv, pickDefaultProviderId, resolveUserAgent, type ProviderConfig } from '@stream/proxy';
+import { assertSigningKey, parseProvidersFromEnv, pickDefaultProviderId, resolveUserAgent, type ProviderConfig } from '@stream/proxy';
 
 /** A configured provider with its category-filter overrides compiled. Holds credentials: never log or serialize. */
 export interface ProviderSettings extends Omit<ProviderConfig, 'liveIncludePatterns' | 'seriesExcludePatterns'> {
@@ -131,8 +131,8 @@ export function loadConfig(): AppConfig {
     nodeEnv: process.env.NODE_ENV ?? 'production',
     ...loadProviders(process.env),
     userAgent: resolveUserAgent(process.env),
-    sessionSigningKey: requireEnv('SESSION_SIGNING_KEY'),
-    streamTokenHmacKey: requireEnv('STREAM_TOKEN_HMAC_KEY'),
+    sessionSigningKey: assertSigningKey('SESSION_SIGNING_KEY', process.env.SESSION_SIGNING_KEY),
+    streamTokenHmacKey: assertSigningKey('STREAM_TOKEN_HMAC_KEY', process.env.STREAM_TOKEN_HMAC_KEY),
     cacheBucket: process.env.CACHE_BUCKET ?? '',
     gcpProjectId: process.env.GCP_PROJECT_ID ?? '',
     streamMode,
